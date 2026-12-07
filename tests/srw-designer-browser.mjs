@@ -1,5 +1,5 @@
 import { sample as menuSource } from './srm-fixture.js'
-import { checkPainterGroupDrag } from './painter-group-drag.mjs'
+import { checkPainterGroupDrag, checkPainterPanes } from './painter-group-drag.mjs'
 import { card, layers, sruFiles } from './srw-fixture.js'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
@@ -44,21 +44,72 @@ try {
       'w_big.srw': 'global type w_big from window\ninteger width = 2000\ninteger height = 90000\nend type\nevent open;return 1\nend event\n' + Array.from({length:750}, (_,i) => `type cb_${i} from commandbutton within w_big\ninteger y = ${i*116}\ninteger height = 92\ninteger width = 457\nend type`).join('\n'),
       'W_LONG.SRW': 'global type w_long from window\nend type\nevent open;\n' + longHeader + ' '.repeat(12000) + 'MessageBox(42)\nend event',
       'long.js': 'hitHITHit\n' + longHeader + 'const last = 42',
+      'w_sru.srw': 'global type w_sru from window\ninteger width = 2200\ninteger height = 120000\nend type\n' + Array.from({length:240},(_,i) => `type u_${i} from u_leaf within w_sru\ninteger y = ${i*480}\nend type`).join('\n'),
+      'w_preview.srw': 'global type w_preview from window\ninteger width = 1500\ninteger height = 7000\nend type\n' +
+        [['dw_1','d_preview',0], ['dw_2','D_PREVIEW.srd',450], ['dw_3','d_lower',6500], ['dw_4','d_hidden',0]].map(([id,name,y]) =>
+          `type ${id} from datawindow within w_preview\ninteger y = ${y}\ninteger width = 600\ninteger height = 400\nstring dataobject = "${name}"\nboolean visible = ${id !== 'dw_4'}\nend type`).join('\n'),
+      'd_preview.srd': 'release 9; datawindow(units=1) header(height=24) detail(height=24)\n' +
+        'text(band=header name=label text="Order number" width=120 height=20)\n' +
+        Array.from({length:1200}, (_,i) => `column(band=detail name=col_${i} x=${i*120} width=110 height=20)`).join('\n'),
+      'd_lower.srd': 'release 9; datawindow(units=1) detail(height=24) text(band=detail name=label text="Lower" width=100 height=20)',
       'w_drag.srw': source, 'uo_drag.sru': srus['uo_panel.SRU'],
       'm_test.srm': menuSource, 'd_test.srd': 'release 9; datawindow(units=0) detail(height=40)',
     }
+    window.__worldIndexSource = path => /^w_(dk|edit)\.srw$/.test(path) ? '// index header\n' + (path === 'w_dk.srw' ? source.replace('卡 1', '旧值') : source) : null
     window.__worldSourceOpen = async ({path}) => {
       const name = path.split('/').pop()
       if (name === 'slow.srw') await new Promise(resolve => { window.finishSlow = resolve })
       return {ok:true,value:{path,source:files[name],version:'test',eol:'LF',encoding:name==='w_dk.srw'?'GBK':'UTF-8',readOnly:name==='w_dk.srw'}}
     }
     window.__worldWorkspaceList = async ({path}) => ({ok:true,value:{path,parent:'',entries:Object.keys(files).map(name=>({name,type:'file'}))}})
+    window.__worldFileSearch = async ({query}) => ({ok:true,value:{query,files:Object.keys(files).filter(path => path.toLowerCase().includes(query.toLowerCase())).map(path => ({path}))}})
   }, { source: card, layers, srus, menuSource })
   await page.addScriptTag({ content: bundle.outputFiles[0].text })
   await page.getByRole('button', {name:'开始', exact:true}).click()
   await page.locator('[data-world-app-card="vscode"] .world-app-open').click()
   const editor = page.locator('.world-vscode-window[data-world-vscode-key]')
+  const jumpInput = editor.locator('.world-vscode-quickopen input')
+  const quickJump = async (body, query) => {
+    await body.press('Control+p'); await jumpInput.fill(query)
+    await editor.locator('.world-vscode-quickopen [role=option]').first().waitFor()
+    await jumpInput.press('Enter'); await jumpInput.waitFor({state:'detached'})
+  }
+  await editor.getByRole('button', {name:'w_preview.srw', exact:true}).dblclick()
+  const previewLayout = editor.locator('[data-srw-view=layout]')
+  const previewControl = id => previewLayout.locator(`[data-srw-object="${id}"]`)
+  const reads = name => page.evaluate(name => window.__worldTesting.calls.filter(c => c.method === 'world-vscode-source/open' && c.payload.path.endsWith('/'+name+'.srd')).length, name)
+  for (const id of ['dw_1','dw_2']) {
+    await previewControl(id).getByText('Order number').waitFor()
+    assert.equal(await previewControl(id).locator('.world-srd-object').count(), 3)
+    assert.equal(await previewControl(id).locator('button, [tabindex]').count(), 0)
+  }
+  assert.equal(await reads('d_preview'), 1); assert.equal(await reads('d_lower'), 0); assert.equal(await reads('d_hidden'), 0)
+  await editor.screenshot({path:join(shots,'dataobject-preview.png')})
+  await previewControl('dw_2').click(); assert.equal(await previewControl('dw_2').getAttribute('aria-pressed'),'true')
+  await previewControl('dw_3').scrollIntoViewIfNeeded(); await previewControl('dw_3').getByText('Lower', {exact:true}).waitFor()
+  assert.equal(await reads('d_lower'),1)
+  await previewControl('dw_1').scrollIntoViewIfNeeded(); await previewControl('dw_1').getByText('Order number').waitFor()
+  assert.equal(await reads('d_preview'),1); assert.equal(await reads('d_hidden'),0)
+  await editor.locator('[data-parent-tab]').getByRole('button',{name:/关闭标签/}).click()
+  await editor.getByRole('button', {name:'w_sru.srw',exact:true}).dblclick()
+  const sruInstance = previewControl('u_0'), applyPreview = sruInstance.locator('[data-srw-inherited=cb_apply]')
+  await applyPreview.waitFor()
+  const boxProps = n => ['left','top','width','height'].map(key => n.style[key])
+  assert.deepEqual(await applyPreview.evaluate(boxProps),['14px','29px','100px','23px'])
+  const label = sruInstance.locator('[data-srw-inherited=st_title]')
+  assert.deepEqual(await label.evaluate(boxProps),['21px','4px','160px','21px']); assert.equal(await label.textContent(),'Child title')
+  await page.mouse.click(...await applyPreview.evaluate(n => {const r=n.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]}))
+  assert.equal(await sruInstance.getAttribute('aria-pressed'),'true')
+  assert.ok(await previewLayout.locator('[data-srw-inherited]').count() < 24)
+  assert.deepEqual(await page.evaluate(() => ['u_card','u_child','u_leaf'].map(n=>window.__worldTesting.calls.filter(c=>c.method==='world-vscode-source/open' && c.payload.path.endsWith('/'+n+'.sru')).length)),[1,1,1])
+  await editor.screenshot({path:join(shots,'inherited-sru-instances.png')})
+  await editor.locator('[data-parent-tab]').getByRole('button',{name:/关闭标签/}).click()
+  await editor.getByRole('button', {name:'u_child.sru',exact:true}).dblclick()
+  await previewControl('st_title').waitFor(); assert.deepEqual(await previewControl('st_title').evaluate(boxProps),['21px','4px','160px','21px'])
+  assert.equal(await previewLayout.locator('[data-srw-inherited=cb_apply]').count(),1)
+  await editor.locator('[data-parent-tab]').getByRole('button',{name:/关闭标签/}).click()
   await checkPainterGroupDrag(page, editor, shots)
+  await checkPainterPanes(page, editor, shots)
   const decl = editor.locator('.world-srw-panes'), declVars = decl.locator('[data-srw-view=variables]')
   const closeNotes = async () => {
     await editor.locator('.world-vscode-tab').filter({has:page.getByText('notes.txt',{exact:true})}).getByRole('button',{name:/关闭标签/}).click()
@@ -101,10 +152,10 @@ try {
   await instance.press('Alt+z'); assert.equal(await wrapButton.getAttribute('aria-pressed'), 'false')
   assert.equal(await lineHeight(), oneRow)
   await instance.press('Control+z'); assert.ok(await editor.getByRole('button',{name:'保存',exact:true}).isDisabled(), 'wrap must not reset undo or dirty the source')
-  const checkExternalFill = async label => {
+  const checkDeclarationFill = async label => {
     const rect = await declVars.evaluate(pane => {
-      const hint = pane.querySelector('.world-srw-declare-hint'), view = pane.getBoundingClientRect()
-      const top = hint.getBoundingClientRect().bottom + parseFloat(getComputedStyle(hint).marginBottom)
+      const header = pane.querySelector('.world-srw-declare-hint') || pane.querySelector('nav'), view = pane.getBoundingClientRect()
+      const top = header.getBoundingClientRect().bottom + parseFloat(getComputedStyle(header).marginBottom)
       const code = pane.querySelector('.cm-scroller').getBoundingClientRect()
       return { available: view.bottom - top, editor: code.height, bottomGap: view.bottom - code.bottom }
     })
@@ -122,7 +173,7 @@ try {
     assert.equal(await declVars.getByRole('textbox').count(), 1, `${label} is one editor`)
     await declVars.locator('.cm-lineNumbers .cm-gutterElement').filter({hasText:/^1$/}).last().waitFor()
     assert.match(await declVars.innerText(), new RegExp(text), `${label} 应显示 ${text}`)
-    if (label.endsWith('External')) await checkExternalFill(`SRW ${label}`)
+    await checkDeclarationFill(`SRW ${label}`)
   }
   await declVars.screenshot({path:join(shots,'external-editor-fill.png')})
   const locals = declVars.getByRole('textbox'); await locals.press('Control+End')
@@ -130,6 +181,8 @@ try {
   assert.ok(await declVars.locator('.cm-line').count() < 100, 'only viewport lines are mounted')
   await locals.press('Enter'); await page.keyboard.insertText('function long Extra() library "test.dll"')
   await declVars.locator('.cm-lineNumbers .cm-gutterElement').filter({hasText:/^2003$/}).waitFor()
+  await quickJump(locals, ':2003:15'); assert.ok(await locals.evaluate(n => document.activeElement === n))
+  await locals.press('Shift+End'); assert.equal(await page.evaluate(() => getSelection().toString()), 'Extra() library "test.dll"')
   await declVars.getByRole('button',{name:'Global External',exact:true}).click()
   await missingApp()
   await declVars.getByRole('button',{name:'Local External',exact:true}).click()
@@ -193,6 +246,7 @@ try {
   assert.match(panes[1].tabs[0].cls, /is-current/, '非活动组也要标出自己正在显示的标签')
   const box = await cb.boundingBox(); assert.deepEqual([box.width,box.height],[100,23]); assert.equal(await cb.textContent(),'none')
   await cb.click(); assert.ok((await props.innerText()).includes('cb_1'))
+  assert.equal(await inner('open').count(), 1, 'inspecting cb_1 keeps the window open event in Script')
   // 多选：Ctrl+点击追加，工具栏给出选中数量与包围盒
   await canvas.locator('[data-srw-object="cb_2"]').click({modifiers: ['Control']})
   assert.equal(await canvas.locator('.world-srw-control.is-picked').count(), 1)
@@ -246,9 +300,17 @@ try {
   assert.ok(Math.abs(backBox.width - winBox.width) <= 1, `点百分比应回到 100%：${backBox.width} vs ${winBox.width}`)
   await cb.dblclick(); const script = grp.locator('[data-srw-view=script]'); await script.waitFor()
   assert.match(await script.innerText(),/卡 1/); assert.equal(await script.locator('.cm-content').getAttribute('contenteditable'),'false', 'read-only provider stays read-only')
+  const scriptMark = kind => script.locator(`.world-git-cm-gutter .world-git-${kind}`).first()
+  await scriptMark('modified').waitFor({state:'attached'})
+  assert.equal(await scriptMark('modified').evaluate(el => getComputedStyle(el,'::before').width),'3px')
+  await scriptMark('modified').getByRole('button').click()
+  const gutterDiff = editor.getByRole('dialog', {name:'此处差异'})
+  assert.match(await gutterDiff.locator('.is-del .world-vscode-diff-text').innerText(), /旧值/)
+  assert.match(await gutterDiff.locator('.is-add .world-vscode-diff-text').innerText(), /卡 1/)
+  await gutterDiff.getByRole('button', {name:'关闭差异'}).click()
   const findScript = async (code, needle) => {
     await code.press('Control+f')
-    const field = script.getByRole('textbox', {name:'查找', exact:true})
+    const field = script.getByRole('textbox', {name:'当前文件查找', exact:true})
     await field.press('Control+a'); await field.pressSequentially(needle); await field.press('Enter')
     const match = script.locator('.cm-searchMatch-selected')
     await match.first().waitFor(); assert.equal((await match.allTextContents()).join(''), needle)
@@ -256,20 +318,33 @@ try {
     assert.equal(await field.count(), 0)
   }
   await findScript(script.locator('.cm-content'), '卡 1') // read-only scripts are searchable too
-  await inner('Event List').click(); await grp.getByRole('button',{name:/w_dk · event open/}).click(); assert.match(await script.innerText(),/ibts\[i\].visible = false/)
+  await inner('Control List').click()
+  const windowRow = grp.getByRole('button', {name: 'w_dk : window', exact: true})
+  await windowRow.click()
+  assert.equal(await windowRow.getAttribute('aria-pressed'), 'true')
+  assert.match(await script.getByLabel('编辑 cb_1.clicked').innerText(), /卡 1/)
+  await inner('Layout').click()
+  await windowRow.dblclick()
+  await script.getByLabel('编辑 w_dk.open').waitFor()
+  await inner('Event List').click(); await grp.getByRole('button',{name:/w_dk · event open/}).dblclick(); assert.match(await script.innerText(),/ibts\[i\].visible = false/)
   await script.getByTitle('折叠代码块').last().click(); await script.locator('.cm-foldPlaceholder').waitFor()
   await inner('Layout').click(); await inner('open').click(); await script.locator('.cm-foldPlaceholder').click()
   assert.match(await script.innerText(), /ibts\[i\].visible = false/)
   await inner('Event List').click()
   assert.equal(await grp.getByRole('button',{name:/w_dk · event open/}).getAttribute('aria-pressed'),'true','当前事件在列表里要有选中态')
   await page.screenshot({path:join(shots,'script.png')})
-  await inner('Function List').click(); await grp.getByRole('button',{name:/wf_count/}).click(); assert.match(await script.innerText(),/return 9/)
+  await inner('Function List').click(); await grp.getByRole('button',{name:/wf_count/}).dblclick(); assert.match(await script.innerText(),/return 9/)
   await inner('Variables').click(); assert.match(await grp.locator('[data-srw-view=variables]').innerText(),/commandbutton ibts/)
   await inner('Non-Visual Object List').click(); await grp.getByRole('button',{name:'ids : datastore'}).click()
   await inner('Properties').click(); assert.match(await props.innerText(),/datastore/)
-  await inner('Layout').click(); await cb.click(); const pane=grp.locator('.world-vscode-pane').first(),r=await pane.boundingBox()
+  await inner('Layout').click(); await cb.dblclick(); await inner('Layout').click(); const pane=grp.locator('.world-vscode-pane').first(),r=await pane.boundingBox()
   await inner('clicked').dragTo(pane,{targetPosition:{x:r.width/2,y:r.height*.88}})
   assert.equal(await grp.locator('.world-vscode-pane').count(),3); assert.equal(await script.isVisible(),true)
+  const cb2 = canvas.getByRole('button',{name:'cb_2',exact:true})
+  await cb2.click(); assert.match(await props.innerText(),/cb_2/)
+  await script.getByLabel('编辑 cb_1.clicked').waitFor(); assert.match(await script.innerText(),/卡 1/)
+  await cb2.dblclick(); await script.getByText('此对象没有已实现的事件或函数。').waitFor()
+  await cb.dblclick(); await script.getByLabel('编辑 cb_1.clicked').waitFor()
   assert.equal(await src.count(),0, 'opening the design replaces the source tab')
   await editor.getByRole('button',{name:'notes.txt',exact:true}).dblclick(); assert.equal(await grp.count(),0)
   await parent.click(); await cb.waitFor(); assert.equal(await grp.locator('.world-vscode-pane').count(),3); assert.match(await props.innerText(),/cb_1/)
@@ -338,13 +413,25 @@ try {
   await input.locator('.world-vscode-tok-fn').filter({hasText:'MessageBox'}).waitFor()
   // Type immediately, without focusing/clicking an edit-mode button. Highlight is in the editable text itself.
   await page.keyboard.press('Control+End'); await page.keyboard.press('Enter'); await page.keyboard.insertText('/* 跨行\n仍是注释 */ return 42')
+  await scriptMark('added').waitFor({state:'attached'})
   await input.locator('.world-vscode-tok-cmt').filter({hasText:'仍是注释'}).waitFor()
   await input.locator('.world-vscode-tok-ctl').filter({hasText:'return'}).waitFor()
   const num=input.locator('.world-vscode-tok-num').filter({hasText:'42'}); await num.waitFor()
   assert.notEqual(await num.evaluate(n=>getComputedStyle(n).color),await input.evaluate(n=>getComputedStyle(n).color))
+  const markerBox = await scriptMark('added').evaluate(el => {
+    const box = el.getBoundingClientRect(), gutter = el.closest('.cm-gutter')
+    return {x:Math.floor(box.left)+1, y:Math.floor(box.top+box.height/2), overflow:getComputedStyle(gutter).overflow}
+  })
+  assert.equal(markerBox.overflow,'visible','a zero-width CM gutter must not clip the marker')
+  const png = await page.screenshot()
+  assert.deepEqual(await page.evaluate(async ({src,x,y}) => {
+    const img = new Image(); img.src = src; await img.decode()
+    const ctx = document.createElement('canvas').getContext('2d'); ctx.drawImage(img,-x,-y)
+    return [...ctx.getImageData(0,0,1,1).data]
+  }, {...markerBox,src:'data:image/png;base64,'+png.toString('base64')}),[72,126,2,255], 'the green marker is actually painted next to the inserted script line')
   await editor.screenshot({path:join(shots,'direct-edit.png')})
   await script.getByRole('textbox').fill('MessageBox("中文", "已修改")')
-  await inner('Function List').click(); await grp.getByRole('button',{name:/wf_count/}).click()
+  await inner('Function List').click(); await grp.getByRole('button',{name:/wf_count/}).dblclick()
   await grp.getByRole('separator').press('ArrowLeft'); const functionFill=await fill(); assert.ok(functionFill.code < eventFill.code)
   // 设计组的默认比例不是 50:50，双击分隔条要回到「按宽度算出来的默认值」
   await grp.getByRole('separator').dblclick()
@@ -392,7 +479,12 @@ try {
   await picker.press('End'); assert.equal(await picker.inputValue(), 'cb_749')
   assert.equal(await eventPicker.locator('option').count(), 0); await script.getByText('此对象没有已实现的事件或函数。').waitFor()
   await picker.press('ArrowUp'); assert.equal(await picker.inputValue(), 'cb_748')
-  await inner('Control List').click(); await grp.getByRole('button', {name: 'cb_749 : commandbutton', exact: true}).click()
+  await inner('Control List').click()
+  const lastControl = grp.getByRole('button', {name: 'cb_749 : commandbutton', exact: true})
+  await lastControl.click()
+  assert.equal(await lastControl.getAttribute('aria-pressed'), 'true')
+  assert.equal(await picker.inputValue(), 'cb_748')
+  await lastControl.dblclick()
   assert.equal(await picker.inputValue(), 'cb_749'); assert.ok(await picker.evaluate((s, last) => s.options[s.length - 1] === last, lastOption))
   await lastOption.dispose()
   await picker.press('Home'); await script.getByRole('textbox', {name: '编辑 w_big.open'}).waitFor()
@@ -447,17 +539,20 @@ try {
   await page.keyboard.insertText(' // changed'); assert.ok(await save.isEnabled())
   await longBody.press('Control+z'); assert.ok(await save.isDisabled(), 'undo to the original long body clears dirty state')
   await editor.getByRole('button',{name:'W_LONG.SRW',exact:true}).click(); assert.equal(await parent.count(),1); assert.equal(await script.isVisible(),true)
-  // Jump from a design tab into its large backing source without losing the unsaved event body.
+  // A bare position uses event-body line numbers; an explicit filename uses physical source lines.
   await longBody.press('Control+End'); await page.keyboard.insertText(' // keep-jump-draft')
   await findScript(longBody, 'keep-jump-draft')
   const scroller = script.locator('.cm-scroller')
   const topBefore = await scroller.evaluate(n => n.scrollTop); assert.ok(topBefore > 1000)
   await inner('Layout').click(); await inner('open').click()
   await longBody.locator('.cm-line').filter({hasText:'keep-jump-draft'}).waitFor()
-  assert.ok(Math.abs((await scroller.evaluate(n => n.scrollTop)) - topBefore) < 2)
+  const topAfter = await scroller.evaluate(n => n.scrollTop)
+  assert.ok(Math.abs(topAfter - topBefore) < 2, `Script scroll changed from ${topBefore} to ${topAfter}`)
+  console.log('SRW long script scrollTop before/after tab switch:', topBefore, topAfter)
   assert.equal(await page.evaluate(() => getSelection().toString()), 'keep-jump-draft')
-  await longBody.press('Control+p'); const jumpInput = editor.locator('.world-vscode-quickopen input')
-  await jumpInput.fill(':25004:12001'); await jumpInput.press('Enter')
+  await quickJump(longBody, ':25001:12001'); assert.ok(await longBody.evaluate(n => document.activeElement === n))
+  await longBody.press('Shift+End'); assert.equal(await page.evaluate(() => getSelection().toString()), 'MessageBox(42) // keep-jump-draft')
+  await quickJump(longBody, 'W_LONG.SRW:25004:12001')
   const srwSource = editor.getByRole('textbox',{name:'编辑 W_LONG.SRW',exact:true}); await srwSource.waitFor()
   await editor.getByTitle('光标位置：行 25004, 列 12001', {exact:true}).waitFor()
   await srwSource.getByText('// keep-jump-draft', {exact:true}).waitFor(); assert.ok(await save.isEnabled())
@@ -569,7 +664,7 @@ try {
     await declVars.getByRole('button', {name, exact:true}).click()
     if (name === 'Global' || name === 'Global External') { await missingApp(); continue }
     assert.equal(await declVars.locator('.cm-content[contenteditable=true]').count(), 1)
-    if (name.endsWith('External')) await checkExternalFill(`SRU ${name}`)
+    await checkDeclarationFill(`SRU ${name}`)
     await declVars.locator('.cm-lineNumbers .cm-gutterElement').filter({hasText:/^1$/}).last().waitFor()
   }
   assert.ok(await declVars.getByRole('textbox').evaluate(n => n.classList.contains('cm-lineWrapping')), 'new declaration editors inherit wrap')
@@ -577,11 +672,11 @@ try {
   await declVars.getByRole('textbox').fill('function long Added() library "test.dll"')
   await inner('addarrayitem').click()
   await body.fill('return this // updated')
-  await inner('Event List').click(); await grp.getByRole('button', {name: /on sailjson.create/i}).click()
+  await inner('Event List').click(); await grp.getByRole('button', {name: /on sailjson.create/i}).dblclick()
   assert.equal(await script.getByLabel('脚本类别').inputValue(), 'events')
   assert.match(await selector.locator('option:checked').textContent(), /^on sailjson\.create$/i)
   assert.equal(await script.locator('input[readonly]').count(), 0)
-  await inner('Function List').click(); await grp.getByRole('button', {name: addItem}).click()
+  await inner('Function List').click(); await grp.getByRole('button', {name: addItem}).dblclick()
   assert.equal(await body.innerText(), 'return this // updated')
   await menuAction(parent, '恢复默认布局'); assert.deepEqual(await grp.locator('.world-vscode-tab-name').allTextContents(), labels)
   await save.click(); await page.waitForFunction(() => window.srwSent?.path.endsWith('sailjson.sru'))

@@ -1,4 +1,4 @@
-import { SECRETARY, secretaryEnvelope } from './secretary.js'
+import { SECRETARY, secretaryEnvelope, secretaryRunOptions } from './secretary.js'
 import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { bindable, installedOwner, DEFAULT_BINDINGS } from './app-bindings.js'
@@ -29,8 +29,9 @@ export function createAppToolRouter({ brain, bridge, tools, agents, parentOf = (
   // DSH uses fresh, non-registered symbols. A call dropped before dispatch/result
   // must not keep its token alive, and a cancelled parent cannot sponsor a child.
   const secretaryTickets = new WeakMap()
+  const canDispatchSecretary = exec => !disposed && !exec.signal.aborted && canDelegate(exec.agent)
   function delegation(exec) {
-    if (disposed || !canDelegate(exec.agent) || exec.signal.aborted) return false
+    if (!canDispatchSecretary(exec)) return false
     if (isProgram(exec)) return secretaryEnvelope(exec.arguments)
     if (exec.name !== SECRETARY) return false
     return exec.parent === undefined || secretaryTickets.get(exec.parent)?.aborted === false ||
@@ -82,7 +83,12 @@ export function createAppToolRouter({ brain, bridge, tools, agents, parentOf = (
       if (exec.name === SECRETARY) return { kind:'deny', reason:'秘书只接受固定助手的用户任务。' }
       const r = route(sessionOf(exec), exec.name)
       const parent = tickets.get(exec.parent)
-      if (!r || (exec.parent !== undefined && !sameGrant(parent, r))) return { kind: 'deny', reason: denied }
+      if (!r || (exec.parent !== undefined && !sameGrant(parent, r))) {
+        // A valid literal body reached the desktop route because of its outer run_code options.
+        if (isProgram(exec) && canDispatchSecretary(exec) && secretaryEnvelope({ code: exec.arguments?.code }))
+          return { kind: 'deny', reason: `秘书派单的外层参数有误，秘书尚未启动。${secretaryRunOptions}请直接重试原任务，无需交接桌面。` }
+        return { kind: 'deny', reason: denied }
+      }
       const transport = isProgram(exec)
       if (parent?.transport) parent.hasChildren = true
       tickets.set(exec.token, { ...r, transport, sequence: transport ? undefined : nextSequence(r.desktopId), id: randomUUID() })

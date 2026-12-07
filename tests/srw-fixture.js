@@ -88,6 +88,29 @@ end type
 type variables
 ulong hJson
 end variables`,
+  'u_card.sru': `global type u_card from userobject
+integer width = 1143
+integer height = 344
+end type
+type st_title from statictext within u_card
+integer x = 32
+integer y = 16
+integer width = 730
+integer height = 84
+string text = "Parent title"
+end type
+type cb_apply from commandbutton within u_card
+integer x = 64
+integer y = 116
+integer width = 457
+integer height = 92
+string text = "Apply"
+end type
+event clicked;return 3
+end event`,
+  'u_child.sru': 'global type u_child from u_card\nend type\ntype st_title from u_card`st_title within u_child\ninteger x = 96\nstring text = "Child title"\nend type',
+  'u_leaf.sru': `global type u_leaf from u_child
+end type`,
   'uo_panel.SRU': `global type uo_panel from userobject
 integer width = 2140
 integer height = 780

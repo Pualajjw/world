@@ -3,14 +3,18 @@ import { createAppPlayback } from './app-playback.js'
 import { ToolSettings, readToolSettings, subscribeToolSettings } from './app-tool-settings.js'
 import { AppToolHistory, toolHeadline } from './app-tool-history.js'
 import React from 'react'
-import MarkdownIt from 'markdown-it'
+import { renderReply, resolveReplyPath } from './reply-code.js'
 import { createPortal } from 'react-dom'
 import { readDesktopSession, saveDesktopSession } from './desktop-session.js'
 import { useWindowCache } from './window-cache.js'
 import { ChatIcon, VscodeGlyph, VscodeWindow, isBatchPath, isProjectEntry, resolveProject, projectOpeningText, PROJECT_DRAG_TYPE, lastOpenedFolder } from './vscode-app.js'
 import { createWindowDocking, DockableWindow, installWindowDocking } from './window-docking.js'
+import { WORLD_DIRECTORY_FLOW, mirrorWorkspaceDirectoryFlow } from './workspace-directory-flow.js'
 import { DOCUMENT_SLOT, mirrorNativeDocuments } from './native-document.js'
 import { LanChatGlyph, LanChatWindow } from './lan-chat-app.js'
+import { createTabStore } from './browser-frame.js'
+import { vscodeExtensions } from './vscode-extensions.js'
+import { errorMessage } from './vscode-error-details.js'
 import { BrowserGlyph, BrowserWindow } from './browser-app.js'
 import { TerminalGlyph, TerminalWindow } from './terminal-app.js'
 import { DeskWalker } from './walker.js'
@@ -25,6 +29,7 @@ import {
   readPluginRect, savePluginRect,
 } from './plugin-apps.js'
 import stylesheet from './styles.css'
+import buttons from './buttons.css'
 import { desktopError, startDesktopClient, waitForDesktop } from './desktop-client.js'
 import { createDesktopControl, observeDesktopInput } from './desktop-control.js'
 import { createDesktopUi, rootsFor } from './desktop-ui.js'
@@ -54,27 +59,26 @@ import { readWallpaper, saveWallpaper, wallpaperFor, wallpaperStyle, wallpaperTo
 import { WallpaperPanel } from './wallpaper-panel.js'
 import { ConfirmHost, worldConfirm } from './world-confirm.js'
 import { MobileConnect, MobileGlyph } from './mobile-connect.js'
+import { captureTaskbarObjects } from './taskbar-objects.js'
 import { activityTiming } from './assistant-activity.js'
 import { createConversationSeat } from './conversation-seat.js'
 import { captureDesktopScreenshot } from './desktop-shot.js'
 import {
-  ASSISTANT_CONVERSATION_SLOT, AssistantConversation, AssistantConversationContent,
+  ASSISTANT_CONVERSATION_SLOT, AssistantConversation, AssistantConversationContent, TaskbarConversation,
   suspendMainConversation, observeConversationPortals,
 } from './assistant-conversation.js'
 
 export const inject = ['slots', 'sessions', 'remote', 'remote.session', 'remote.workspaceFiles', 'connection', 'layout']
 
 const h = React.createElement
-// Assistant text is untrusted: no raw HTML, automatic image requests or app-local links.
-const replyMarkdown = new MarkdownIt({ html: false }).disable('image')
-replyMarkdown.validateLink = url => /^https?:\/\//i.test(url)
-replyMarkdown.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
-  tokens[index].attrSet('target', '_blank')
-  tokens[index].attrSet('rel', 'noopener noreferrer')
-  return renderer.renderToken(tokens, index, options)
-}
-const HerReplyBody = React.memo(function HerReplyBody({ text }) {
-  return text ? h('div', { className: 'world-her-answer-body', role: 'status', dangerouslySetInnerHTML: { __html: replyMarkdown.render(text) } })
+const HerReplyBody = React.memo(function HerReplyBody({ text, ticket, onNavigate }) {
+  const html = React.useMemo(() => text && renderReply(text, ticket.view?.path, ticket.openObjects), [text, ticket])
+  return text ? h('div', { className: 'world-her-answer-body', role: 'status', onClick: event => {
+    const link = event.target.closest('a[data-world-code]')
+    if (!link) return
+    event.preventDefault()
+    onNavigate({ path: link.dataset.worldCode, line: Number(link.dataset.line), column: Number(link.dataset.column) })
+  }, dangerouslySetInnerHTML: { __html: html } })
     : h('p', { className: 'world-her-answer-body', role: 'status' }, '已送给她，等待答复…')
 })
 const STORAGE_KEY = 'dsh.world.window.position'
@@ -121,8 +125,7 @@ function dialogVars(node, rect) {
   node.style.setProperty('--world-dialog-h', `${rect.h}vh`)
 }
 
-function currentMainSession(sessions) {
-  const list = sessions?.list?.getSnapshot?.()
+function currentMainSession(list) {
   const row = list && Object.values(list.byId || {}).find(item => (item.retainedBy?.mainView || 0) > 0)
   return row ? { id: row.id, cwd: row.cwd || '' } : null
 }
@@ -613,6 +616,7 @@ function usePhoneWindows(phone, activeWindow) {
         const owner = node.closest('.world-dock-host.is-docked')?.closest('.world-vscode-window[data-world-vscode-key]')
         const id = owner ? `vscode:${owner.dataset.worldVscodeKey}` : node.classList.contains('world-window-frame') ? 'dsh'
           : node.dataset.worldPlugin ? `plugin:${node.dataset.worldPlugin}`
+          : node.dataset.worldVscodeDialog ? `vscode:${node.dataset.worldVscodeDialog}`
           : node.dataset.worldDialog ? `plugin:${node.dataset.worldDialog}`
           : node.dataset.worldAppId ? `ext:${node.dataset.worldAppId}`
           : node.dataset.worldVscodeKey ? `vscode:${node.dataset.worldVscodeKey}`
@@ -658,7 +662,7 @@ function SendGlyph({ size = 14 }) {
  * 顺序由本地 promise 链保证：连按两次 Enter 不会把两句话调换顺序；
  * 送不出去就把原文放回输入框，别让人白打一遍。
  */
-function HerMessageBox({ phone, onInsert, capture, activity, onOpenConversation }) {
+function HerMessageBox({ phone, onInsert, capture, captureObjects, activity, onOpenConversation, onNavigate }) {
   const [text, setText] = React.useState('')
   const [pending, setPending] = React.useState(0)
   const inputRef = React.useRef(null)
@@ -667,7 +671,12 @@ function HerMessageBox({ phone, onInsert, capture, activity, onOpenConversation 
   const [ticket, setTicket] = React.useState(null), [previewOpen, setPreviewOpen] = React.useState(false)
   const [seen, setSeen] = React.useState(null)
   const replyButton = React.useRef(null), previewId = React.useId()
-  const remember = node => { unmark.current?.(); anchor.current = capture(node); unmark.current = anchor.current.source?.mark() }
+  const remember = node => {
+    unmark.current?.()
+    const { source, ...origin } = capture(node)
+    anchor.current = origin
+    unmark.current = source?.mark()
+  }
   const reply = ticket && activity?.sessionId === ticket.sessionId && activity.messages?.findLast(row => row.role === 'assistant' && row.requestId === ticket.requestId && ticket.requestId)
   const [retained, setRetained] = React.useState(null)
   React.useEffect(() => { if (reply) setRetained(reply) }, [reply?.id, reply?.text, reply?.requestId])
@@ -691,19 +700,28 @@ function HerMessageBox({ phone, onInsert, capture, activity, onOpenConversation 
     const value = text.trim()
     if (!value) return
     const origin = anchor.current || capture(null)
+    const objects = captureObjects(origin.id)
     setText('')
     setPending(count => count + 1)
     chain.current = chain.current.then(async () => {
       let sent = false
-      try { sent = await onInsert(value, origin) } catch { sent = false }
+      try { sent = await onInsert(value, origin, objects) } catch { sent = false }
       if (!alive.current) return
-      if (sent) { setTicket({ ...sent, view: origin.view, name: origin.name, back: origin.source?.focus }); setPreviewOpen(false) }
+      if (sent) { setTicket({ ...sent, view: origin.view, name: origin.name, origin: origin.location, openObjects: objects.openObjects }); setPreviewOpen(false) }
       else setText(current => current || value)
     }).then(
       () => { if (alive.current) setPending(count => count - 1) },
       () => { if (alive.current) setPending(count => count - 1) },
     )
   }
+  // 引用里带着窗口的工作文件夹；文件路径不在它下面（设计器里的库内路径、或者只读到窗口）时补进表头，
+  // 路径本身已经说明了位置就不重复一遍。
+  const folder = ticket?.view?.folder || ''
+  const navigate = position => {
+    setPreviewOpen(false)
+    onNavigate(ticket, position)
+  }
+  const folderInHead = folder && !String(ticket?.view?.path || '').startsWith(folder.replace(/\/+$/u, '') + '/')
   return h('div', {
     className: `world-her-message${phone ? ' is-phone' : ''}${pending ? ' is-sending' : ''}`,
     'data-world-her-message': pending ? 'sending' : 'ready',
@@ -740,14 +758,14 @@ function HerMessageBox({ phone, onInsert, capture, activity, onOpenConversation 
     disabled: !text.trim(), onMouseDown: event => event.preventDefault(),
   }, h(SendGlyph, { size: 14 }))), previewOpen && ticket && h('aside', { id: previewId, className: 'world-her-answer', 'aria-label': '她的答复' },
       h('div', { className: 'world-her-answer-head' },
-        h('strong', null, [ticket.name, ticket.view?.path, ticket.view?.label, ticket.view?.line && `光标 ${ticket.view.line}:${ticket.view.column}`,
+        h('strong', null, [ticket.name, folderInHead && folder, ticket.view?.path, ticket.view?.label, ticket.view?.line && `光标 ${ticket.view.line}:${ticket.view.column}`,
           ticket.view?.selectionStartLine && `选区 ${ticket.view.selectionStartLine}:${ticket.view.selectionStartColumn}–${ticket.view.selectionEndLine}:${ticket.view.selectionEndColumn}`, ticket.view?.dirty && '未保存'].filter(Boolean).join(' · ') || '任务栏留言'),
         h('button', { type: 'button', className: 'world-her-close', 'aria-label': '关闭答复', title: '关闭答复',
           onClick: () => { setPreviewOpen(false); replyButton.current?.focus() } }, '×')),
-      h(HerReplyBody, { text: answer?.text }),
+      h(HerReplyBody, { text: answer?.text, ticket, onNavigate: navigate }),
       h('div', { className: 'world-her-answer-actions' },
-        ticket.back && h('button', { type: 'button', onClick: () => { setPreviewOpen(false); ticket.back() } }, '回到代码'),
-        h('button', { type: 'button', onClick: () => { setPreviewOpen(false); onOpenConversation(ticket.sessionId) } }, '展开对话'),
+        ticket.view?.path && h('button', { type: 'button', onClick: () => navigate({ path: '', line: ticket.view.line, column: ticket.view.column }) }, '回到代码'),
+        h('button', { type: 'button', onClick: () => { setPreviewOpen(false); onOpenConversation(ticket.sessionId, ticket.view?.folder) } }, '展开对话'),
         h('button', { type: 'button', onClick: () => { setPreviewOpen(false); replyButton.current?.focus() } }, '收起'))))
 }
 
@@ -839,7 +857,15 @@ function AssistantActivity({ activity, control }) {
     h('span', { 'data-world-assistant-timing': true }, activityTiming(host, now)))
 }
 
-function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvider, catalog, conversationSeat, getDirectoryPicker, getShortcuts, openSettings, openPanel, toggleSidebar }) {
+// This caption, unlike an editor window, also cares about renames of the fixed assistant.
+function AssistantSessionCaption({ sessions, sessionId, assistantName }) {
+  const title = React.useSyncExternalStore(sessions?.list?.subscribe || NOOP_SUBSCRIBE,
+    () => sessions?.list?.getSnapshot?.()?.byId?.[sessionId]?.title)
+  return h('span', { className: 'world-control-session', title: `会话 ${title || sessionId || '未绑定'}` },
+    title ? `${assistantName} · ${title}` : `${assistantName} · 桌面交给我了`)
+}
+
+function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, renderFactorySlot, SessionProvider, catalog, conversationSeat, getDirectoryPicker, getShortcuts, openSettings, openPanel, toggleSidebar }) {
   const [debug] = React.useState(createDebugLog)
   const rpc = React.useMemo(() => debug.wrap(hostRpc), [debug, hostRpc])
   const editorRpc = React.useMemo(() => debug.wrap(hostRpc, 'VSCode'), [debug, hostRpc])
@@ -897,6 +923,12 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
   const [browserOpen, setBrowserOpen] = React.useState(Boolean(restored.single.browser))
   const [browserState, setBrowserState] = React.useState(restored.single.browser?.state || 'normal')
   const [browserRect, setBrowserRect] = React.useState(() => restored.single.browser?.rect || readBrowserRect())
+  const [browserSession] = React.useState(() => ({ store: createTabStore(), generation: 0, open: browserOpen }))
+  browserSession.open = browserOpen
+  const runViewHost = React.useRef(null)
+  const pb = React.useSyncExternalStore(vscodeExtensions.subscribe, vscodeExtensions.getSnapshot)
+  const runViews = React.useMemo(() => pb?.createPbRunViews(() => runViewHost.current), [pb])
+  React.useEffect(() => () => runViews?.clear(), [runViews])
   const [browserLaunch, setBrowserLaunch] = React.useState(null)
   const [immersive, setImmersive] = React.useState(null)
   const [launchReady, setLaunchReady] = React.useState(false)
@@ -923,7 +955,7 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
   const linkRequests = React.useRef(new Map())
   const [openingLink, setOpeningLink] = React.useState('')
   const [pluginWindows, setPluginWindows] = React.useState(restored.plugins)
-  const [session, setSession] = React.useState(() => currentMainSession(sessions))
+  const [session, setSession] = React.useState(() => currentMainSession(sessions?.list?.getSnapshot?.()))
   /**
    * 窗口叠放：从底到顶记录最近一次激活顺序。最小化 / 关闭出栈，前台交给栈里剩下的最上面一个。
    * 钉住集合只影响渲染时的分组排序（钉住的永远在未钉住之上），随桌面窗口一起恢复。
@@ -934,10 +966,14 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
   const [pinnedWindows, setPinnedWindows] = React.useState(() => new Set(restored.pinned))
   const pinnedWindowsRef = React.useRef(pinnedWindows)
   pinnedWindowsRef.current = pinnedWindows
+  const [desktopReturn, setDesktopReturn] = React.useState(null)
   const [activeWindow, setActiveWindowState] = React.useState(restored.active)
   /** 所有「把窗口拿到前台」都走这里：既切前台，也真的把它提到叠放栈顶。 */
   const setActiveWindow = id => {
-    if (id && id !== 'desktop') setWindowStack(stack => raiseWindow(stack, id))
+    if (id && id !== 'desktop') {
+      setDesktopReturn(null)
+      setWindowStack(stack => raiseWindow(stack, id))
+    }
     setActiveWindowState(id)
   }
   /** 最小化 / 关闭：出栈；关闭时连钉住一起清掉，最小化保留（还原后还钉着）。 */
@@ -1229,14 +1265,14 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
     }
     return result.value
   }
-  const insertMessage = async (text, origin) => {
+  const insertMessage = async (text, origin, objects) => {
     const key = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
     try {
       const windows = openTaskbarWindows.slice(0, 128).map(({ id, label, minimized }) => ({ id, name: label, minimized }))
       const grants = taskbarGrants.current
       if (grants.size >= 16) grants.delete(grants.keys().next().value)
       grants.set(key, { until: Date.now() + 600000, windows: new Set(windows.map(row => row.id)) })
-      const result = await rpc.call('/api', 'world-her-message/insert', { text, context: { windows, active: origin.id, view: origin.view, desktopId: desktopClient.current?.desktopId, key } })
+      const result = await rpc.call('/api', 'world-her-message/insert', { text, context: { windows, ...objects, active: origin.id, view: origin.view, desktopId: desktopClient.current?.desktopId, key } })
       if (!result?.ok) throw desktopError(result?.error?.message || '这句话没能送出去。', result?.error?.code)
       return result.value
     } catch (error) {
@@ -1267,20 +1303,26 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
       // 贴着按钮往左上展开：菜单 176px 宽、两行约 100px 高，别顶出视口。
       const width = 176, height = 100
       setPowerMenu({
-        x: Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)),
+        info, x: Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)),
         y: Math.max(8, rect.top - height - 8),
       })
     } catch (error) { showError(error.message) }
     finally { setPowerBusy(false) }
   }
-  const requestPower = async action => {
+  const requestPower = async (action, info) => {
     setStartOpen(false)
     setPowerMenu(null)
     const label = action === 'restart' ? '重启' : '关机'
+    // Search results enter here without opening the power menu first.
+    try { info ??= await powerCall('probe') } catch (error) { showError(error.message); return }
+    if (!info?.supported) { showError(info?.reason || '当前环境不支持电源操作。'); return }
+    const web = info.target === 'linux-web'
     const what = action === 'restart' ? '关闭并重新打开 DSH 主程序' : '让 DSH 主程序立即退出'
     const ok = await worldConfirm({
-      title: `${label} DSH 主程序`,
-      message: `${label}会${what}，正在进行的回合会被中断。`,
+      title: `${label} ${web ? 'DSH Web 服务' : 'DSH 主程序'}`,
+      message: web ? `${action === 'restart' ? '重启' : '停止'} DSH Web 服务会断开所有连接，中断正在进行的任务。不会关闭 Linux 主机。`
+        : `${label}会${what}，正在进行的回合会被中断。`,
+      ...(web && { detail: action === 'restart' ? '服务恢复后，请刷新此页面。' : '停止后无法从网页开机，请从宿主机或 1Panel 启动服务。' }),
       confirmLabel: label,
       danger: true,
     })
@@ -1457,10 +1499,11 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
     })
   }, [holders])
 
-  // 外部 .worldapp 应用包：只在 world 桌面层接收拖放，宿主 #root 内的文件拖放不受影响
+  // 只在 World 桌面层接收拖放；宿主 #root（包括聊天输入框）不参与插件安装。
   React.useEffect(() => {
     if (!portal) return
-    let depth = 0
+    const controller = new AbortController()
+    let installing = false, depth = 0
     const hasFiles = event => {
       const types = Array.from(event.dataTransfer?.types || [])
       return types.includes('Files') || (types.includes(PROJECT_DRAG_TYPE) && event.target.closest?.('.world-wall,.world-icons'))
@@ -1488,6 +1531,37 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
       depth = 0
       setDropActive(false)
       const files = Array.from(event.dataTransfer?.files || [])
+      if ((event.target === portal || event.target.closest?.('.world-wall,.world-icons,.world-drop-hint')) && files.some(file => /\.tgz$/iu.test(file.name))) {
+        if (files.length !== 1) return showError('请一次拖入一个 .tgz 插件包。')
+        if (installing) return showNotice('正在处理上一个插件包。')
+        const file = files[0], signal = controller.signal
+        if (!file.size || file.size > 32 * 1024 * 1024) return showError('插件包必须是非空且不超过 32 MiB 的 .tgz 文件。')
+        installing = true
+        const value = r => { if (!r?.ok) throw new Error(r?.error?.message || '插件安装服务不可用'); return r.value }
+        const call = async (op, args) => value(await rpc.call('/api', `world-drop-plugin/${op}`, args, signal))
+        let token
+        try {
+          showNotice(`正在上传 ${file.name}…`)
+          // Same authenticated Blob transport as DSH file drops; this route doesn't create a chat attachment.
+          const carrier = globalThis.__DSH_FILE_UPLOAD__?.fetch || globalThis.fetch.bind(globalThis)
+          const response = await carrier('api/world-drop-plugin/upload', {method:'POST', body:file, signal,
+            credentials:'same-origin', headers:{'Content-Type':'application/octet-stream'}})
+          if (!response.ok) throw new Error(`插件上传失败（HTTP ${response.status}）`)
+          const plan = value(await response.json()); token = plan.token
+          if (signal.aborted || !await worldConfirm({ title:'安装 DSH 插件', message:`安装 ${plan.name} v${plan.version}？`,
+            detail:`文件：${file.name}。插件可以在 DSH 宿主上运行代码，请只安装可信来源的包。`, confirmLabel:'安装', danger:true })) return
+          if (signal.aborted) return
+          showNotice(`正在安装 ${plan.name}…`)
+          const result = await call('install', {token:plan.token, confirmed:true})
+          token = null
+          showNotice(`已安装 ${plan.name} v${plan.version}${result.restartRequired ? '，请重启 DSH 生效' : ''}`)
+        } catch (error) { if (!signal.aborted) showError(error.message || String(error)) }
+        finally {
+          if (token && !signal.aborted) await call('discard', {token}).catch(() => {})
+          installing = false
+        }
+        return
+      }
       const appFile = files.find(item => APP_FILE_PATTERN.test(item.name))
       if (appFile) {
         if (appFile.size > 64 * 1024) return showError('应用包超过 64 KB')
@@ -1558,6 +1632,7 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
     portal.addEventListener('dragleave', onDragLeave)
     portal.addEventListener('drop', onDrop)
     return () => {
+      controller.abort()
       portal.removeEventListener('dragend', endDrag)
       portal.removeEventListener('dragenter', onDragEnter)
       portal.removeEventListener('dragover', onDragOver)
@@ -1567,9 +1642,16 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
   }, [portal])
 
   React.useEffect(() => {
+    // The host republishes the catalog during active turns. Only a main-view binding
+    // change belongs in desktop state; turn activity is rendered by the native conversation.
+    let binding = sessionRef.current
     const update = () => {
-      const main = currentMainSession(sessions), list = sessions?.list?.getSnapshot?.()
-      setSession(main)
+      const list = sessions?.list?.getSnapshot?.(), main = currentMainSession(list)
+      if (main?.id !== binding?.id || main?.cwd !== binding?.cwd) {
+        binding = main
+        setSession(main)
+      }
+      if (!vscodeWindowsRef.current.some(w => w.restoreSessionId !== undefined)) return
       setVscodeWindows(wins => {
         let next = wins
         for (const [i,w] of wins.entries()) {
@@ -1670,14 +1752,15 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
     const tagDialogs = () => {
       if (control.getSnapshot().owner === 'assistant' && assistantPanelInteractionRef.current) return
       const id = activeWindowRef.current
-      if (!id.startsWith('plugin:')) return
-      const key = id.slice(7)
-      const win = pluginWindowsRef.current.find(item => item.key === key)
+      const vscode = id.startsWith('vscode:'), key = id.slice(7)
+      if (vscode ? !document.querySelector(`[data-world-vscode-key="${CSS.escape(key)}"][data-world-directory-flow]`) : !id.startsWith('plugin:')) return
+      const win = (vscode ? vscodeWindowsRef : pluginWindowsRef).current.find(item => item.key === key)
       if (!win) return
       for (const node of document.body.children) {
         if (!(node instanceof Element) || node.id === 'root' || node.dataset.worldPortal
           || node.dataset.windowsMenu !== undefined || node.dataset.worldDialog) continue
         if (!node.matches(DIALOG_ROLES) && !node.querySelector(DIALOG_ROLES)) continue
+        if (vscode) node.dataset.worldVscodeDialog = key
         node.dataset.worldDialog = key
         node.dataset.worldPortal = 'dsh-world'
         dialogVars(node, win.rect)
@@ -1698,15 +1781,16 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
   React.useEffect(() => {
     for (const node of document.body.querySelectorAll('[data-world-dialog]')) {
       if (node.dataset.worldAssistantDialog === 'true') continue
-      const win = pluginWindows.find(item => item.key === node.dataset.worldDialog)
+      const win = (node.dataset.worldVscodeDialog ? vscodeWindows : pluginWindows).find(item => item.key === node.dataset.worldDialog)
       if (win) dialogVars(node, win.rect)
       else {
+        delete node.dataset.worldVscodeDialog
         delete node.dataset.worldDialog
         delete node.dataset.worldPortal
         for (const name of ['x', 'y', 'w', 'h']) node.style.removeProperty(`--world-dialog-${name}`)
       }
     }
-  }, [pluginWindows])
+  }, [pluginWindows, vscodeWindows])
 
   const openWindow = () => {
     setPhoneRecent(false)
@@ -1734,13 +1818,14 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
   }
 
   const focusPlugin = key => setActiveWindow(`plugin:${key}`)
-  const openPlugin = (key, conversationSessionId) => {
+  const openPlugin = (key, conversationSessionId, conversationFolder) => {
     setStartOpen(false)
     setPluginWindows(list => {
       const found = list.find(win => win.key === key)
       if (found) return list.map(win => win.key === key
-        ? { ...win, state: win.state === 'min' ? (win.lastOpen || 'normal') : win.state } : win)
-      return [...list, { key, conversationSessionId, state: 'normal', lastOpen: 'normal', rect: readPluginRect(key, list.length) }]
+        ? { ...win, state: win.state === 'min' ? (win.lastOpen || 'normal') : win.state,
+          ...(conversationSessionId ? { viewedSessionId: conversationSessionId, conversationFolder } : {}) } : win)
+      return [...list, { key, conversationSessionId, conversationFolder, state: 'normal', lastOpen: 'normal', rect: readPluginRect(key, list.length) }]
     })
     focusPlugin(key)
   }
@@ -1970,8 +2055,8 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
     if (!installedApps.has('vscode')) { showError('先从开始菜单安装 VSCode'); return }
     setStartOpen(false)
     const dir = dirNameOf(filePath)
-    const owner = sessionRef.current
-    const root = dir || owner?.cwd || ''
+    const owner = options?.owner || sessionRef.current
+    const root = options?.root || dir || owner?.cwd || ''
     // 显式要新窗口时不复用同目录窗口：设计组可以在旁边单独放一个窗口。
     const focused = options?.newWindow ? '' : focusVscodeFolder(root)
     if (focused) {
@@ -1981,7 +2066,7 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
     }
     const key = `win${++nextVscodeKey.current}`
     const created = {
-      key, session: owner, rootPath: root, openRequest: { path: filePath, nonce: 1 },
+      key, session: owner, rootPath: root, openRequest: { path: filePath, position: options?.position, nonce: 1 },
       rect: nextVscodeRect(vscodeWindowsRef.current.length), state: 'normal',
     }
     vscodeWindowsRef.current = [...vscodeWindowsRef.current, created]
@@ -2122,22 +2207,28 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
   const installBrowser = () => installApp('browser')
   const uninstallBrowser = () => {
     uninstallApp('browser')
-    setBrowserOpen(false)
-    setBrowserState('normal')
-    setBrowserLaunch(null)
-    dropVirtualWindows('browser')
+    closeBrowser()
   }
   const openBrowser = () => {
+    browserSession.open = true
     setStartOpen(false)
     setBrowserOpen(true)
     setBrowserState(current => current === 'min' ? lastBrowserOpenState.current : current)
     setActiveWindow('browser')
   }
-  const closeBrowser = () => {
+  const resetBrowser = () => {
+    browserSession.store = createTabStore(); browserSession.generation++; browserSession.open = false
     setBrowserOpen(false)
     setBrowserState('normal')
     setBrowserLaunch(null)
     dropVirtualWindows('browser')
+  }
+  const closeBrowser = runViews?.closeWindow || resetBrowser
+  runViewHost.current = {
+    get store() { return browserSession.store }, get isOpen() { return browserSession.open },
+    available: installedApps.has('browser'), origin: window.location.origin,
+    open: openBrowser, close: resetBrowser, notice: showNotice,
+    rpc,
   }
   const minimizeBrowser = () => {
     if (browserState === 'normal' || browserState === 'max') {
@@ -2590,7 +2681,7 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
         backendReady = reply?.ok === true && reply.value?.ready === true
       } catch { /* 宿主还没注册这个 RPC 时继续等 */ }
       const list = sessions?.list?.getSnapshot?.()
-      const sessionReady = list?.phase === 'ready' || Boolean(currentMainSession(sessions)?.id)
+      const sessionReady = list?.phase === 'ready' || Boolean(currentMainSession(list)?.id)
         || Object.keys(list?.byId || {}).length > 0
       if (!stopped && backendReady && sessionReady) { setLaunchReady(true); return }
       // 没有会话 / 宿主确实没有子进程服务时不能永远不开，给一个兜底时间。
@@ -3157,8 +3248,15 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
     const win = openTaskbarWindows.find(item => item.id === id)
     if (!win) return { id: null, view: null }
     const root = rootsFor(id)[0], name = win.label
-    const source = id.startsWith('vscode:') && editorHandles.current.get(id.slice(7))?.taskbarSource(focused)
-    if (source) return { id, name, source, view: source.context }
+    const editor = id.startsWith('vscode:') ? editorHandles.current.get(id.slice(7)) : null
+    // 只给文件路径不够：设计器给的是库内相对路径，焦点在侧栏时也拿不到文件。
+    // 她的引用里带上这个窗口的工作文件夹，才知道该进哪个目录。
+    const state = editor?.getState()
+    const folder = state?.rootPath || ''
+    const owner = vscodeWindowsRef.current.find(win => `vscode:${win.key}` === id)?.session || sessionRef.current
+    const location = { id, owner, root: folder || owner?.cwd || '', files: state?.files.map(file => file.path) }
+    const source = editor?.taskbarSource(focused)
+    if (source) return { id, name, source, location: { ...location, root: source.root || location.root, painter: source.painter }, view: { ...source.context, ...(folder ? { folder } : {}) } }
     let text = ''
     if (id === 'terminal') {
       const screen = root?.querySelector('.world-term-screen')
@@ -3171,12 +3269,98 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
       if (selected?.rangeCount && !selected.isCollapsed && root?.contains(selected.getRangeAt(0).commonAncestorContainer) && !focused?.closest?.('input,textarea,[contenteditable=true]')) text = selected.toString().slice(0, 4000)
       if (!text && root) text = Array.from(root.querySelectorAll('h1,h2,h3,[role=tab][aria-selected=true]')).filter(node => node.getClientRects().length).slice(0, 16).map(node => node.textContent.trim().slice(0, 160)).join('\n')
     }
-    return { id, name, view: { label: name, kind: text ? '窗口公开内容' : '仅窗口信息，未读取正文', text } }
+    return { id, name, location, view: { label: name, kind: text ? '窗口公开内容' : '仅窗口信息，未读取正文', text, ...(folder ? { folder } : {}) } }
   }
-  const messageBox = phone => h(HerMessageBox, { phone, onInsert: insertMessage, activity: assistantActivity,
+  const replyJump = React.useRef(0), reopenedEditor = React.useRef(null)
+  const navigateReply = async (ticket, { path: ref, line, column }) => {
+    const request = ++replyJump.current
+    try {
+      if (!installedApps.has('vscode')) throw Error('先从开始菜单安装 VSCode')
+      const origin = ticket.origin || {}, owner = origin.owner || sessionRef.current
+      const root = origin.root || owner?.cwd || ''
+      const lookup = async (method, payload, signal) => {
+        const result = await editorRpc.call('/api', method, payload, signal)
+        if (!result?.ok) throw Object.assign(Error(result?.error?.message || '查找文件失败'), { code: result?.error?.code })
+        return result.value
+      }
+      const id = reopenedEditor.current?.ticket === ticket ? reopenedEditor.current.id : origin.id
+      const findObjects = pb && (async key => {
+        const editor = id?.startsWith('vscode:') && editorHandles.current.get(id.slice(7))
+        const indexed = editor && await editor.findReplyObjects(root, key)
+        if (indexed) return indexed.matches
+        try {
+          const index = pb.projectObjects(signal => lookup('world-vscode-roots/objects', { root }, signal))
+          return (await index.find(key)).matches
+        } catch (error) {
+          if (error.code === 'WORLD_ROOTS_PROJECT') return []
+          throw error
+        }
+      })
+      const path = await resolveReplyPath(ref, { ...origin, root, path: ticket.view?.path },
+        findObjects,
+        query => lookup('world-vscode-search/files', { root, sessionId: owner?.id, query }))
+      if (request !== replyJump.current) return
+      const prefix = vscodeFolderKey(root), target = vscodeFolderKey(path)
+      const fileRoot = prefix && target.startsWith(prefix.replace(/\/$/, '') + '/') ? root : dirNameOf(path) || '/'
+      const position = { line, column: column - 1, painter: !ref && origin.painter || undefined }
+      const win = vscodeWindowsRef.current.find(win => `vscode:${win.key}` === id)
+      if (!win) {
+        reopenedEditor.current = { ticket, id: openVscodeFile(path, { newWindow: true, root: fileRoot, owner, position }) }
+        return
+      }
+      restoreWindow(id)
+      setVscodeWindows(list => list.map(w => w.key === win.key
+        ? { ...w, openRequest: { path, root: fileRoot, position, nonce: (w.openRequest?.nonce || 0) + 1 } } : w))
+    } catch (error) { if (request === replyJump.current) showError(error.message) }
+  }
+  const messageBox = phone => h(HerMessageBox, { phone, onInsert: insertMessage, activity: assistantActivity, onNavigate: navigateReply,
+    captureObjects: id => captureTaskbarObjects(vscodeWindows, vscodeFileSessions.current, id),
     capture: focused => readTaskbarWindow(openTaskbarWindows.find(win => docking.entry(win.id)?.visible && rootsFor(win.id)[0]?.contains(focused))?.id || activeWindowRef.current, focused),
-    onOpenConversation: sessionId => openPlugin(`world-conversation:${sessionId}`, sessionId) })
+    onOpenConversation: (sessionId, folder) => openPlugin(`world-conversation:${sessionId}`, sessionId, folder) })
   taskbarWindows = taskbarWindows.filter(item => !docking.entry(item.id))
+  const toggleShowDesktop = () => {
+    setStartOpen(false); setContextMenu(null); setPowerMenu(null)
+    const states = new Map()
+    for (const win of taskbarWindows) {
+      if (desktopReturn) {
+        if (win.minimized && desktopReturn.states.has(win.id)) states.set(win.id, desktopReturn.states.get(win.id))
+      } else if (!win.minimized) states.set(win.id, win.maximized ? 'max' : 'normal')
+    }
+    if (!states.size) { setDesktopReturn(null); return }
+    // Update each window list once. Docked apps follow their host; minimized apps keep their own restore state.
+    const single = (id, set, lastOpen) => {
+      if (!states.has(id)) return
+      lastOpen.current = states.get(id)
+      set(desktopReturn ? lastOpen.current : 'min')
+    }
+    single('dsh', setState, lastOpenState)
+    single('lanchat', setLanChatState, lastLanChatOpenState)
+    single('browser', setBrowserState, lastBrowserOpenState)
+    single('terminal', setTerminalState, lastTerminalOpenState)
+    const group = (set, idOf) => set(list => list.map(win => {
+      const prior = states.get(idOf(win))
+      return prior ? { ...win, lastOpen: prior, state: desktopReturn ? prior : 'min' } : win
+    }))
+    group(setVscodeWindows, win => `vscode:${win.key}`)
+    group(setPluginWindows, win => `plugin:${win.key}`)
+    group(setExternalWindows, win => `ext:${win.id}`)
+    if (desktopReturn) {
+      const live = new Set([...windowStack, ...states.keys()])
+      const stack = [...desktopReturn.stack.filter(id => live.delete(id)), ...live]
+      const active = desktopReturn.active === 'desktop' || states.has(desktopReturn.active) ? desktopReturn.active : topWindow(stack)
+      setWindowStack(stack); setActiveWindowState(active); setDesktopReturn(null)
+      const node = desktopReturn.focus?.deref()
+      if (node) requestAnimationFrame(() => {
+        if (activeWindowRef.current === active && node.isConnected && node.getClientRects().length) node.focus({ preventScroll: true })
+      })
+    } else {
+      const node = document.activeElement
+      const focus = node && states.has(activeWindow) && rootsFor(activeWindow).some(root => root.contains(node)) ? new WeakRef(node) : null
+      setDesktopReturn({ states, stack: windowStack, active: activeWindow, focus })
+      setWindowStack(stack => dropWindows(stack, new Set(states.keys())))
+      setActiveWindowState('desktop')
+    }
+  }
   const dockActive = id => {
     const app = docking.entry(id)
     return Boolean(app?.visible && activeWindow === `vscode:${app.owner}`)
@@ -3405,7 +3589,6 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
     : pointerActivity?.phase === 'responding' && publicText ? publicText.slice(-80)
     : pointerActivity && pointerActivity.phase !== 'idle' ? [pointerActivity.label, pointerActivity.summary].filter(Boolean).join(' · ')
     : ''
-  const assistantSessionTitle = sessions?.list?.getSnapshot?.().byId?.[controlState.sessionId]?.title
   const transcriptEmpty = !(assistantActivity?.messages?.length || assistantActivity?.toolEvents?.length)
   const quietPhase = !assistantActivity || ['idle', 'paused'].includes(assistantActivity.phase)
   const busyPhase = ['starting', 'thinking', 'executing', 'responding'].includes(assistantActivity?.phase)
@@ -3897,7 +4080,10 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
         }, h(DepthGlyph, { size: 20 })),
         h(InternetTaskbar, { rpc, onOpen: () => openPlugin('world-internet') }),
         !phone && h('div', { className: 'world-clock', ref: clockRef },
-          h('div', { 'data-world-time': true }, clock?.time || ''), h('div', { className: 'world-date', 'data-world-date': true }, clock?.date || '')))),
+          h('div', { 'data-world-time': true }, clock?.time || ''), h('div', { className: 'world-date', 'data-world-date': true }, clock?.date || ''))),
+      !phone && h('button', { type: 'button', className: 'world-show-desktop', 'aria-label': '显示桌面',
+        'aria-pressed': Boolean(desktopReturn), title: desktopReturn ? '还原窗口' : '显示桌面',
+        onMouseDown: event => { if (event.button === 0) event.preventDefault() }, onClick: toggleShowDesktop })),
     ...(installedApps.has('vscode') ? vscodeWindows.map(win => {
       const isActive = activeWindow === `vscode:${win.key}`
       const holder = win.collectionId ? holders.find(item => item.id === win.collectionId) : null
@@ -3911,8 +4097,8 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
         replaySearch: playing?.tool === 'grep' && playing.appId === 'vscode' && playing.session.id === win.session?.id && vscodeFolderKey(playing.session.cwd) === vscodeFolderKey(win.rootPath),
         windowKey: win.key, fileSession: win.fileSession, onFileSessionChange: setVscodeFileSession,
         session: win.session, remote, rpc: editorRpc, getDirectoryPicker, getShortcuts,
-        desktopOpeningProject: isActive ? openingLink : null,
-        sessions, SessionProvider, renderSlot, conversationSeat, docking,
+        desktopOpeningProject: isActive ? openingLink : null, onRunViewer: runViews?.start,
+        sessions, SessionProvider, renderSlot, renderFactorySlot, conversationSeat, docking,
         dockedApps: dockedApps.filter(app => app.owner === win.key),
         rootPath: win.rootPath, extraRoots: win.extraRoots, collection, openRequest: win.openRequest,
         immersive: immersive?.target === `vscode:${win.key}`,
@@ -3925,6 +4111,12 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
         onToggleMaximize: () => toggleMaximizeVscode(win.key),
         onDirtyChange: dirty => setVscodeWindowDirty(win.key, dirty),
         onRootChange: (path, append) => updateVscodeRoot(win.key, path, append),
+        onBindProjectSession: owner => {
+          const matches = w => w.key === win.key && w.rootPath === win.rootPath && w.session?.id === win.session?.id
+          if (!vscodeWindowsRef.current.some(matches)) return false
+          setVscodeWindows(list => list.map(w => matches(w) ? {...w, session:owner, restoreSessionId:undefined} : w))
+          return true
+        },
         onOpenInNewWindow: (target, options) => options?.file ? openVscodeFile(target, options) : openVscode(target),
         onFocusFolder: rootPath => Boolean(focusVscodeFolder(rootPath)),
         ...(collection ? {} : { onDesktopRegister: registerDesktopEditor }),
@@ -3943,14 +4135,14 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
     }),
     browserOpen && installedApps.has('browser') && h(BrowserWindow, {
       toolHistory: historyFor('browser'), rect: browserRect, state: browserState, active: activeWindow === 'browser' || dockActive('browser'),
-      initialUrl: browserLaunch?.url || '', initialNonce: browserLaunch?.nonce || 0,
+      key: browserSession.generation, tabStore: browserSession.store, initialUrl: browserLaunch?.url || '', initialNonce: browserLaunch?.nonce || 0,
       zIndex: zIndexOf('browser'), pinned: isPinned('browser'), onTogglePin: () => toggleWindowPin('browser'),
       // 原生 guest 不参与 DOM 合成：开始菜单/其它应用在前台时隐藏它，避免盖住上层窗口。
       // 钉住后浏览器本来就在最上面，只有另一个钉住窗口压过它时才需要让位。
       suspended: startOpen || phoneRecent || (docking.entry('browser') ? !dockActive('browser') : isPinned('browser')
         ? orderedWindows.at(-1) !== 'browser' && activeWindow !== 'browser' && activeWindow !== 'dsh'
         : activeWindow !== 'browser' && (phone || activeWindow !== 'dsh')),
-      onClose: closeBrowser, onMinimize: minimizeBrowser, onToggleMaximize: toggleMaximizeBrowser,
+      onCloseRunTab: runViews?.closeTab, onClose: closeBrowser, onMinimize: minimizeBrowser, onToggleMaximize: toggleMaximizeBrowser,
       onDragStart: beginBrowserDrag, onDragMove: moveBrowser, onDragEnd: endBrowserDrag,
       onResizeStart: beginBrowserResize, onActivate: () => setActiveWindow('browser'),
       onTakeOver: () => control.takeOver(),
@@ -3971,12 +4163,15 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
       return h(PluginWindow, {
         key: win.key, app, win, toolHistory: historyFor(id), active: activeWindow === id || dockActive(id), renderSlot,
         zIndex: zIndexOf(id), pinned: isPinned(id), onTogglePin: () => toggleWindowPin(id),
-        ...(win.conversationSessionId ? { children: win.state !== 'min' && activeWindow === id && controlState.owner !== 'assistant'
-          ? h('div', { className: 'world-session-body' }, h(AssistantConversation, { sessionId: win.conversationSessionId, sessions, SessionProvider, renderSlot, conversationSeat }))
-          : h('div', { className: 'world-plugin-placeholder' }, '切回这个窗口后继续对话。') } : {}),
+        ...(win.conversationSessionId ? { children: h(TaskbarConversation, {
+          assistantId: win.conversationSessionId, selectedId: win.viewedSessionId || win.conversationSessionId,
+          folder: win.conversationFolder, active: win.state !== 'min' && activeWindow === id && controlState.owner !== 'assistant',
+          onSelect: viewedSessionId => setPluginWindows(list => list.map(w => w.key === win.key ? { ...w, viewedSessionId } : w)),
+          rpc, sessions, SessionProvider, renderSlot, conversationSeat,
+        }) } : {}),
         ...(win.key === WORLD_SETTINGS.key ? { children: h(ToolSettings, { rpc, installed: desktopApps.filter(app => app.installed) }) } : {}),
         ...(JOURNAL_APPS.some(item => item.key === win.key) ? { children: h(JournalPage, { client: journalClient,
-          trash: win.key === 'world-trash', visible: win.state !== 'min' }) } : {}),
+          trash: win.key === 'world-trash', visible: win.state !== 'min' && processPanelExposed(id) }) } : {}),
         ...(TASK_APPS.some(item => item.key === win.key) ? { children: h(TasksPage, { rpc,
           visible: win.state !== 'min', onDirtyChange: value => { taskDirtyRef.current = value } }) } : {}),
         ...(win.key === DEBUG_APP.key ? { children: h(DebugLogPage, { log: debug, visible: win.state !== 'min' && processPanelExposed(id) }) } : {}),
@@ -4058,8 +4253,7 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
           h('i', { className: 'world-presence-ping', 'data-world-presence-ping': true })),
         h('div', { className: 'world-control-copy' },
           h('strong', { title: '我在 · 你随时可以接手' }, '我在'),
-          h('span', { className: 'world-control-session', title: `会话 ${assistantSessionTitle || controlState.sessionId || '未绑定'}` },
-            assistantSessionTitle ? `${assistantName} · ${assistantSessionTitle}` : `${assistantName} · 桌面交给我了`)),
+          h(AssistantSessionCaption, { sessions, sessionId: controlState.sessionId, assistantName })),
         h('div', { className: 'world-workbench-setup-actions' },
           h('button', {
             type: 'button', 'data-world-assistant-pause': paused ? 'paused' : 'running',
@@ -4086,8 +4280,8 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
       onSave: name => { const holder = holders.find(item => item.id === rename.id); if (holder) renameHolderTo(holder, name) } }),
     dropActive && h('div', { className: 'world-drop-hint', 'aria-hidden': true },
       h('div', { className: 'world-drop-card' },
-        h('strong', null, '松开以登记文件'),
-        h('span', null, '.worldapp 应用包会安装；其它文件只记录绝对路径，不复制文件'))),
+        h('strong', null, '松开以处理文件'),
+        h('span', null, '.tgz 上传并确认安装 DSH 插件；.worldapp 安装桌面应用；其它文件只登记路径'))),
     snapPreview && h('div', {
       className: `world-snap-preview is-${snapPreview.side}`, 'aria-hidden': true,
       'data-world-snap-preview': snapPreview.side,
@@ -4140,9 +4334,9 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
       style: { left: powerMenu.x, top: powerMenu.y },
       onPointerDown: event => event.stopPropagation(), onContextMenu: event => event.preventDefault(),
     },
-      h('div', { className: 'world-context-title' }, 'DSH 主程序'),
-      h('button', { type: 'button', role: 'menuitem', 'data-role': 'shutdown', onClick: () => { void requestPower('shutdown') } }, '关机'),
-      h('button', { type: 'button', role: 'menuitem', 'data-role': 'restart', onClick: () => { void requestPower('restart') } }, '重启')),
+      h('div', { className: 'world-context-title' }, powerMenu.info.target === 'linux-web' ? 'DSH Web 服务' : 'DSH 主程序'),
+      h('button', { type: 'button', role: 'menuitem', 'data-role': 'shutdown', onClick: () => { void requestPower('shutdown', powerMenu.info) } }, '关机'),
+      h('button', { type: 'button', role: 'menuitem', 'data-role': 'restart', onClick: () => { void requestPower('restart', powerMenu.info) } }, '重启')),
     noticeErrors.length ? h('div', { className: 'world-toast is-error' },
       h('div', { role: 'alert' }, noticeErrors[0]),
       h('button', { type: 'button', 'aria-label': '关闭错误提示',
@@ -4200,10 +4394,11 @@ function DesktopLayer({ sessions, remote, rpc: hostRpc, renderSlot, SessionProvi
 }
 
 export function apply(ctx) {
+  ctx.effect(() => ctx.provide('worldVscode', { registry: vscodeExtensions, worldConfirm, errorMessage }), 'world: editor extensions')
   ctx.effect(() => {
     const style = document.createElement('style')
     style.dataset.plugin = 'dsh-world'
-    style.textContent = stylesheet
+    style.textContent = stylesheet + '\n' + buttons
     document.head.append(style)
     return () => style.remove()
   }, 'dsh-world: styles')
@@ -4217,6 +4412,7 @@ export function apply(ctx) {
     children: {
       [PLUGIN_SLOT]: { kind: 'keyed', scope: 'root' },
       [ASSISTANT_CONVERSATION_SLOT]: { kind: 'single', scope: 'session' },
+      [WORLD_DIRECTORY_FLOW]: { kind: 'single', scope: 'root' },
       [DOCUMENT_SLOT]: { kind: 'keyed', scope: 'session', inject: { hooks: { tabInfo: (_standard, reader) => reader } } },
     },
     // directoryPicker 只在桌面宿主里存在；延迟取值，网页端打开文件夹对话框时再如实报错。
@@ -4233,5 +4429,6 @@ export function apply(ctx) {
     name: ASSISTANT_CONVERSATION_SLOT,
   }, AssistantConversationContent))
   ctx.slots.inject(PLUGIN_SLOT, () => catalog.start())
+  ctx.slots.inject(WORLD_DIRECTORY_FLOW, () => mirrorWorkspaceDirectoryFlow(ctx.slots))
   ctx.slots.inject(DOCUMENT_SLOT, () => mirrorNativeDocuments(ctx.slots))
 }

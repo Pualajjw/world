@@ -71,6 +71,11 @@ export async function verifiedBundleArtifact(artifact, cacheDir, packageName) {
   if (!metadata.isFile() || metadata.size > 32 * 1024 * 1024) fail('插件包大小无效。')
   const bytes = await readFile(file)
   if (bytes.length !== artifact.size || createHash('sha256').update(bytes).digest('hex') !== artifact.sha256.toLowerCase()) fail('更新包校验失败，请重新检查更新。')
+  return { manifest: bundleManifest(readTgzManifest(bytes), packageName), spec: `file:${file.replaceAll('\\', '/')}` }
+}
+
+// Inspect the same bounded npm tar member for updates and user-supplied bundles, without extracting it.
+export function readTgzManifest(bytes) {
   const tar = gunzipSync(bytes, { maxOutputLength: 64 * 1024 * 1024 })
   for (let offset = 0; offset + 512 <= tar.length;) {
     const header = tar.subarray(offset, offset + 512)
@@ -83,7 +88,7 @@ export async function verifiedBundleArtifact(artifact, cacheDir, packageName) {
     if (start + size > tar.length) fail('更新包不完整。')
     if ((prefix ? prefix + '/' : '') + name === 'package/package.json') {
       if (size > 1024 * 1024 || ![0, 48].includes(header[156])) fail('更新包 manifest 无效。')
-      return { manifest: bundleManifest(JSON.parse(tar.subarray(start, start + size).toString('utf8')), packageName), spec: `file:${file.replaceAll('\\', '/')}` }
+      return JSON.parse(tar.subarray(start, start + size).toString('utf8'))
     }
     offset = start + Math.ceil(size / 512) * 512
   }

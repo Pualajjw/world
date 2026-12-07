@@ -139,7 +139,7 @@ test('rejects cross-site origins, wrong Host, opaque origins and attempts to acc
     })
     assert.equal(status, 403, JSON.stringify(extra))
   }
-  for (const pathname of ['/api/world-mobile/open', '/api/world-mobile/addresses', '/api/world-mobile/reset', '/connect', '/?token=x']) assert.equal((await fetch(f.origin + pathname, { headers: { cookie } })).status, 403)
+  for (const pathname of ['/api/world-mobile/open', '/api/world-mobile/addresses', '/api/world-mobile/reset', '/api/world-power/shutdown', '/api/world-power/restart', '/connect', '/?token=x']) assert.equal((await fetch(f.origin + pathname, { headers: { cookie } })).status, 403)
   assert.equal((await fetch(f.origin + '/_world_mobile/pair', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{invalid' })).status, 400)
 })
 test('streams SSE without buffering', async t => {
@@ -151,14 +151,19 @@ test('streams SSE without buffering', async t => {
 })
 test('WebSocket upgrade authenticates, preserves initial bytes and closes when service stops', async t => {
   const f = await fixture(t), cookie = await f.login(), port = Number(new URL(f.origin).port)
-  async function connect(cookieHeader = '') {
+  async function connect(cookieHeader = '', path = '/api/remote.mux') {
     const socket = net.connect(port, '127.0.0.1'); socket.on('error', () => {})
     await once(socket, 'connect')
-    socket.write(`GET /api/remote.mux HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: ${f.origin}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nCookie: ${cookieHeader}\r\n\r\ninitial`)
+    socket.write(`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: ${f.origin}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nCookie: ${cookieHeader}\r\n\r\ninitial`)
     return socket
   }
-  const unauthorized = await connect()
-  assert.match((await once(unauthorized, 'data'))[0].toString(), /403/); unauthorized.destroy()
+  for (const [auth,path] of [['','/api/remote.mux'],['','/api/world-novnc/socket'],[cookie,'/api/world-novnc/socket?dest=ignored']]) {
+    const denied = await connect(auth,path)
+    assert.match((await once(denied, 'data'))[0].toString(), /403/); denied.destroy()
+  }
+  const vnc = await connect(cookie,'/api/world-novnc/socket')
+  assert.match((await once(vnc, 'data'))[0].toString(), /101 Switching Protocols/)
+  assert.equal(f.calls.at(-1).url, '/api/world-novnc/socket'); vnc.destroy()
   const socket = await connect(cookie)
   let text = ''
   await new Promise((resolve, reject) => {

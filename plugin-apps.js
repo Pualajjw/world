@@ -157,7 +157,7 @@ export function PluginWindow({ toolHistory, app, win, active, renderSlot, childr
           h('rect', { x: 0.5, y: 0.5, width: 9, height: 9, fill: 'none', stroke: 'currentColor', strokeWidth: 1 }))),
       h(Cap, { label: '关闭', title: '关闭', onClick: onClose },
         h('svg', { width: 10, height: 10, viewBox: '0 0 10 10', 'aria-hidden': true }, h('path', { d: 'M0 0l10 10M10 0L0 10', stroke: 'currentColor', strokeWidth: 1 }))))),
-  h('div', { className: 'world-plugin-body' },
+  h('div', { className: 'world-plugin-body', 'data-world-plugin-content': children === undefined ? true : undefined },
     children !== undefined ? children : h(RegisteredPage, { pageKey: app.key, label: app.label, renderSlot })),
   !minimized && !maximized
     ? RESIZE_EDGES.map(edge => h('div', {

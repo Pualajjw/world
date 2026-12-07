@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { parsePainter } from '../srw-model.js'
+import { parsePainter } from '../world-vscode-pb/srw-model.js'
 
 const parse = (source, path = 'folder/d_test.SRD') => new Promise(done => parsePainter(source, path, done))
 test('GBK repository export: table columns are bindings, not controls', async () => {

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN" data-theme="light" data-world-buttons>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -503,6 +503,90 @@ body.lc-detail-hidden .lc-detail { display: none; }
 
 
 </style>
+  <style>/* Action buttons use Git's pull/push palette. Keep sizing in the owning control
+   so inline tools, window captions and touch targets retain their hit areas. */
+body[data-world-theme="light"] { --world-button-scheme: light; }
+body[data-world-theme="dark"] { --world-button-scheme: dark; }
+html[data-world-buttons][data-theme="light"] { --world-button-scheme: light; }
+html[data-world-buttons][data-theme="dark"] { --world-button-scheme: dark; }
+
+/* Slots belong to the host. Menus, navigation rows and the PB design surface
+   have their own selection and hit-testing visuals. */
+@scope ([data-world-portal="dsh-world"], [data-world-buttons]) to (
+  [data-slot], [data-world-plugin-content], .world-vscode-document,
+  [role="menu"], .world-context-menu, .world-phone-switcher,
+  .world-srm-preview, .world-browser-home-links
+) {
+  button:not(:where(
+    [role="tab"], [role^="menuitem"], [role="option"], [role="treeitem"],
+    .world-desktop-icon, .world-plugin-card, .world-holder-open, .world-search-result,
+    .world-wallpaper-preset, .world-journal-row, .world-vscode-file, .world-vscode-root,
+    .world-vscode-root-entry, .world-vscode-picker-row, .world-vscode-picker-root,
+    .world-vscode-picker-recent-row, .world-vscode-search-file-head, .world-vscode-search-hit,
+    .world-vscode-git-history-row, .world-vscode-git-history-toggle, .world-srw-row,
+    .world-srm-tree *, .world-srw-control, .world-srw-pane-grip, .world-vscode-fold-arrow, .world-git-change-hit,
+    .lc-desktop-icon, .lc-row, .lc-session-row, .lc-check
+  )) {
+    color-scheme: var(--world-button-scheme, light dark);
+    --button-fill: light-dark(var(--dsw-alias-bg-layer-1, #f7f9fd), #333);
+    --button-line: light-dark(var(--dsw-alias-border-l2, #e8edf6), #3c3c3c);
+    --button-text: light-dark(var(--dsw-alias-label-primary, #17233c), #ddd);
+    --button-focus: var(--dsw-alias-state-business-primary, #007fd4);
+    /* Window chrome and optional painters load their own high-specificity rules.
+       Only the shared button surface and its states take precedence. */
+    box-sizing: border-box;
+    background: var(--button-fill) !important;
+    color: var(--button-text) !important;
+    border: 1px solid var(--button-line) !important;
+    border-radius: 3px !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+    text-decoration: none !important;
+    &:enabled:hover { --button-fill: light-dark(var(--dsw-alias-interactive-bg-hover, #eef1fa), #3f3f3f); }
+    &:enabled:is(:active, [aria-pressed="true"], .on, .is-on, .is-active, .is-pinned) {
+      --button-line: var(--button-focus);
+    }
+    .world-confirm-card.is-danger &.is-primary, &.is-danger {
+      --button-text: light-dark(#b3261e, #f0a091);
+    }
+    &:focus-visible { outline: 1px solid var(--button-focus) !important; outline-offset: -1px !important; }
+    &:is(:disabled, [aria-disabled="true"]) {
+      --button-fill: light-dark(var(--dsw-alias-bg-layer-2, #f1f3f5), #2b2b2b);
+      --button-text: light-dark(var(--dsw-alias-label-tertiary, #94a0ad), #7a7a7a);
+      --button-line: light-dark(var(--dsw-alias-border-l2, #e8edf6), #333);
+      opacity: 1;
+      cursor: default;
+    }
+  }
+  /* A transparent stroke keeps the original hit box (including auto-sized glyphs).
+     Use known icon controls, not :has(svg): many labelled actions also contain an SVG. */
+  button:is(
+    .world-icon-button, .world-window-controls > *, .world-vscode-controls > *,
+    .world-browser-cap, .world-browser-tab-add, .world-browser-tab-close, .world-browser-notice > *,
+    .world-her-close, .world-her-reply, .world-her-send, .world-wallpaper-close,
+    .world-start-button, .world-start-power, .world-start-search-clear, .world-sidebar-toggle,
+    .world-phone-nav > *, .world-control-button, .world-depth-toggle, .world-journal-pin,
+    .world-vscode-title-btn, .world-vscode-tab-close, .world-vscode-activity-btn, .world-vscode-sidebar-act,
+    .world-vscode-git-act, .world-vscode-git-group-act, .world-vscode-git-refresh, .world-vscode-status-menu,
+    .world-vscode-picker-close, .world-vscode-picker-up, .world-vscode-search-toggle, .world-vscode-search-flag,
+    .world-vscode-search-replace-all, .world-vscode-search-file-replace, .world-vscode-gutter-test,
+    .world-srw-pane-close, .world-srw-zoom > [aria-label], .world-srm-toggle,
+    .world-srw-signature [aria-keyshortcuts], .world-srw-overloads [aria-keyshortcuts],
+    .lc-start-button, .lc-titlebar-controls > *, .lc-head-btn, .lc-head-back, .lc-send, .lc-app [data-tool], .lc-emoji-pop > *
+  ) {
+    border-color: transparent !important;
+    /* A pressed icon still needs a visible cue after losing its accent border. */
+    &:enabled:is([aria-pressed="true"], .is-on, .on, .is-pinned, .is-active) { --button-text: var(--button-focus); }
+  }
+  @media (min-width: 601px) {
+    :is(.world-vscode-git-compose, .world-vscode-git-actions, .world-vscode-output-actions,
+      .world-processes-toolbar, .world-storage-heading, .world-journal-toolbar, .world-holder-actions,
+      .world-srw-zoom) > button {
+      box-sizing: border-box; height: 24px; min-height: 24px; padding-block: 0; font-size: 11px;
+    }
+  }
+}
+</style>
 </head>
 <body>
   <!-- 原型外壳：只有 demo 模式（prototype.html 或 ?demo=1）才显示，模拟 world 桌面里的应用窗口 -->
@@ -787,6 +871,8 @@ window.LAN_CHAT_DEMO = true;
   }
 
   var params = new URLSearchParams(location.search)
+  var ownerToken = new URLSearchParams(location.hash.slice(1)).get('world-chat')
+  if (ownerToken) history.replaceState(null, '', location.pathname + location.search)
   var DEMO = Boolean(window.LAN_CHAT_DEMO) || location.protocol === 'file:' || params.has('demo')
   document.body.classList.add(DEMO ? 'lc-demo' : 'lc-live')
 
@@ -1119,9 +1205,17 @@ window.LAN_CHAT_DEMO = true;
           })
         })
     }
+    function get(path) {
+      return fetch(address(path)).then(function (res) {
+        if (!res.ok) throw new Error('聊天请求失败（HTTP ' + res.status + '），请从 world 重新打开聊天')
+        return res.json()
+      })
+    }
     return {
       start: function () {
-        return fetch(address('/api/state')).then(function (res) { return res.json() }).then(function (data) {
+        var authorized = ownerToken ? post('/api/auth', { token: ownerToken, embedded: window.parent !== window }) : Promise.resolve()
+        ownerToken = null
+        return authorized.then(function () { return get('/api/state') }).then(function (data) {
           adopt(data)
           source = new EventSource(address('/api/events'))
           source.onmessage = function (event) {
@@ -1138,9 +1232,9 @@ window.LAN_CHAT_DEMO = true;
       updateGroup: function (options) { return post('/api/group/settings', options).then(function (data) { adopt(data.state); return data }) },
       markRead: function (convId) { return post('/api/read', { conversationId: convId }).then(function (data) { adopt(data.state) }) },
       setProfile: function (nickname) { return post('/api/profile', { nickname: nickname }).then(function (data) { adopt(data.state) }) },
-      refresh: function () { return fetch(address('/api/state')).then(function (res) { return res.json() }).then(adopt) },
+      refresh: function () { return get('/api/state').then(adopt) },
       botSessions: function () {
-        return fetch(address('/api/bots/sessions')).then(function (res) { return res.json() })
+        return get('/api/bots/sessions')
       },
       bindBot: function (botId, sessionId) {
         return post('/api/bind', { botId: botId, sessionId: sessionId }).then(function (data) { adopt(data.state); return data })
@@ -1150,14 +1244,11 @@ window.LAN_CHAT_DEMO = true;
           .then(function (data) { adopt(data.state); return data })
       },
       networkConfig: function () {
-        return fetch(address('/api/network')).then(function (res) {
-          if (!res.ok) throw new Error('HTTP ' + res.status)
-          return res.json()
-        })
+        return get('/api/network')
       },
       saveNetwork: function (config) {
         return post('/api/network', config).then(function (data) {
-          return fetch(address('/api/state')).then(function (res) { return res.json() })
+          return get('/api/state')
             .then(function (state) { adopt(state); return data })
         })
       },

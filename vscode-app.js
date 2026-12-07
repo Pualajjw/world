@@ -1,38 +1,46 @@
+import {mergeSearchResults,searchDrafts,withDraftWorker} from './workspace-search-drafts.js'
+import {parseGlobList,searchablePath} from './workspace-search-filters.js'
+import { fileActionPlatform, redeemFileAction, downloadFile } from './vscode-file-client.js'
+import { usePbBaseline } from './vscode-pb-baseline.js'
+import { createNavigationHistory } from './vscode-navigation-history.js'
+import { FileCategories } from './vscode-file-categories.js'
+import { vscodeExtensions } from './vscode-extensions.js'
 import React from 'react'
-import { applyNativeEdit, bindSourceHistory, nativeInput } from './vscode-source-history.js'
+import { EditorView } from '@codemirror/view'
+import { applyNativeEdit, bindSourceHistory, nativeCommandTarget, nativeInput } from './vscode-source-history.js'
 import { ErrorDetailsContext, ErrorDetailsDialog, NativeErrorScope, detailsButton, errorMessage } from './vscode-error-details.js'
 import { nativeFoldRows } from './vscode-folding.js'
+import { selectionQuoteBody } from './vscode-selection-quote.js'
 import { LargeSource, largeDocument, setLargeText, tabText } from './vscode-large-source.js'
+import { createIndexReader } from './git-index-reader.js'
+import { GutterDiffDialog, nativeGutterRow, useNativeChanges } from './vscode-git-gutter.js'
 import { GitDiffView } from './git-diff-view.js'
 import { lineOfOffset, useNativeWord, wordRow } from './vscode-word-highlight.js'
-import { createHighlighter, languageLabel, languageOf, markdownTestBlocks } from './highlight.js'
-import { commentPrefixOf, duplicateLineBlock, moveLineBlock, toggleCommentBlock } from './editor-commands.js'
+import { createHighlighter, languageLabel, languageOf } from './highlight.js'
+import { commentLines, commentPrefixOf, duplicateLineBlock, moveLineBlock, sourceTabKey } from './editor-commands.js'
 import { desktopError, waitForDesktop } from './desktop-client.js'
 import { worldConfirm } from './world-confirm.js'
 import { isPhoneViewport } from './responsive.js'
-import { usePbJob, PbRunPanel, projectObjects, pbGroups, groupOf, groupKey } from './vscode-pb.js'
 import { PinGlyph, pinLabel } from './window-pin.js'
 import { AssistantConversation, observeConversationPortals } from './assistant-conversation.js'
-import { NativeDocument, isDocumentPreviewPath } from './native-document.js'
+import { WORLD_DIRECTORY_FLOW } from './workspace-directory-flow.js'
+import { NativeDocument, isDocumentPreviewPath as isOfficeDocument } from './native-document.js'
 import { QuickOpen, reserveQuickOpen, reserveTextFind } from './vscode-quick-open.js'
-import { findTextOffsets, MAX_TEXT_MATCHES, replaceAllText } from './text-find.js'
+import { ClearIcon, FindBar, ReplaceToggleIcon } from './vscode-findbar.js'
+import { findTextOffsets, replaceAllText } from './text-find.js'
 import { DockSlot } from './window-docking.js'
 import {
-  addTab, closestPaneEdge, groupById, groupsOf, moveTabToGroup, paneBounds, removeTab,
+  addTab, closestPaneEdge, groupById, groupsOf, movePane, moveTabToGroup, paneBounds, removeTab,
   setPaneRatio, splitWithTab, tabGroupOf, visibleTabs as visibleTabIds,
 } from './vscode-layout.js'
-import { findInScript, scriptContext } from './srw-code-editor.js'
-import { findMemberDefinition, parsePainter } from './srw-model.js'
 import { taskbarSource } from './taskbar-source.js'
 import { useWindowCache } from './window-cache.js'
-import { SrwDesigner, defaultSrwPanels, packSrwLayout, saveSrwLayout, srwPreset, srwViews, useSrwLifetime } from './srw-designer.js'
-import { acknowledgeEdits, createEdits, designChanges, designText, editsDirty } from './srw-edits.js'
 import { detachMember, replaceId, editLayout, emptyDeck, memberIds, moveMember, ownership, reconcileDeck, wrapTab } from './vscode-tab-groups.js'
-import { createPaneMounts, PaneLayout, TabSurface, TAB_DRAG_TYPE } from './vscode-panes.js'
+import { createPaneMounts, PainterPaneGrip, PaneLayout, TabSurface, TAB_DRAG_TYPE } from './vscode-panes.js'
 
 const h = React.createElement
 const EMPTY_FILES = []
-const EMPTY_LIBRARIES = new Set()
+const EMPTY_LIBRARIES = new Map()
 /** 没有折行行高可用时（没量到、或超过测量上限）的哨兵：长度 0，任何 `count + 1` 都对不上。 */
 const EMPTY_TOPS = new Int32Array(0)
 const LINE_HEIGHT = 20
@@ -54,7 +62,7 @@ const SIDEBAR_MAX = 460
 const SIDEBAR_DEFAULT = 220
 const SIDE_VIEWS = ['files', 'search', 'git']
 const SIDE_TITLES = { files: '资源管理器', search: '搜索', git: '源代码管理', run: '运行' }
-const SEARCH_DEBOUNCE = 260
+const SEARCH_DEBOUNCE = 80
 /** 超大 patch 一次性画完会拖垮窗口，超出部分只给一句提示（完整补丁本就被宿主截到 256KB）。 */
 const DIFF_RENDER_LIMIT = 1500
 
@@ -89,6 +97,28 @@ function saveFolders(list) {
   folderCache = list
   try { window.localStorage.setItem(FOLDERS_KEY, JSON.stringify(list)) }
   catch { /* storage disabled: keep the cache in memory only */ }
+}
+
+// File MRU belongs to the project window, not the DSH session or its bound Git repo.
+const RECENT_FILES_LIMIT = 50
+const unsavedRecents = new Map()
+function workspaceStorageKey(setting, root) {
+  return `dsh.world.vscode.${setting}:` + (/^(?:[a-z]:\/|\/\/)/i.test(root) ? root.toLowerCase() : root)
+}
+function readRecentFiles(root) {
+  const key = workspaceStorageKey('recent-files', root)
+  if (unsavedRecents.has(key)) return unsavedRecents.get(key)
+  try {
+    const list = JSON.parse(window.localStorage.getItem(key) || '[]')
+    return Array.isArray(list) ? list.filter(path => typeof path === 'string' && path && !/[\x00-\x1f]|(?:^|\/)\.{1,2}(?:\/|$)|\\/.test(path)).slice(0, RECENT_FILES_LIMIT) : []
+  } catch { return [] }
+}
+function rememberRecentFile(root, path) {
+  const recent = readRecentFiles(root)
+  if (recent[0] === path) return
+  const key = workspaceStorageKey('recent-files', root), next = [path, ...recent.filter(item => !sameFolder(item, path))].slice(0, RECENT_FILES_LIMIT)
+  try { window.localStorage.setItem(key, JSON.stringify(next)); unsavedRecents.delete(key) }
+  catch { unsavedRecents.set(key, next) }
 }
 
 /** 新 VSCode 窗口默认打开的文件夹：最近打开列表的第一条。 */
@@ -134,13 +164,7 @@ function SearchIcon({ size = 18 }) {
 }
 
 /** 搜索框左侧的替换开关：右列收起、下列展开。 */
-function ReplaceToggleIcon({ open, size = 11 }) {
-  return h('svg', { width: size, height: size, viewBox: '0 0 12 12', fill: 'none', 'aria-hidden': true },
-    h('path', {
-      d: open ? 'M2.6 4.4 6 7.8l3.4-3.4' : 'M4.4 2.6 7.8 6l-3.4 3.4',
-      stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round',
-    }))
-}
+
 
 /** 替换：一对方向相反的箭头。 */
 function ReplaceIcon({ size = 14 }) {
@@ -186,10 +210,7 @@ function ExpandIcon({ size = 14 }) {
     h('path', { d: 'M3.4 5.4 8 10l4.6-4.6M3.4 10.6 8 15.2l4.6-4.6', stroke: 'currentColor', strokeWidth: 1.2, strokeLinecap: 'round', strokeLinejoin: 'round' }))
 }
 
-function ClearIcon({ size = 14 }) {
-  return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
-    h('path', { d: 'M4 4l8 8M12 4l-8 8', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' }))
-}
+
 
 // Index native rows once per draft, not on click or scroll. CM owns its own line index.
 const nativeIndexes = new WeakMap()
@@ -355,41 +376,58 @@ function insertText(node, text) {
   return false
 }
 
-/** 选中多行时 Tab 缩进整块、Shift+Tab 反缩进；单行就是插入两个空格。 */
-function indentSelection(node, outdent) {
-  const value = node.value
-  const start = node.selectionStart
-  const end = node.selectionEnd
-  const blockStart = value.lastIndexOf('\n', start - 1) + 1
-  const newline = value.indexOf('\n', end)
-  const blockEnd = newline < 0 ? value.length : newline
-  const lines = value.slice(blockStart, blockEnd).split('\n')
-  if (!outdent && lines.length === 1) { insertText(node, '  '); return }
-  const removed = lines.map(line => outdent ? (/^ {1,2}/u.exec(line)?.[0].length ?? 0) : 0)
-  const next = lines.map((line, index) => outdent ? line.slice(removed[index]) : `  ${line}`)
-  // 全部顶格再反缩进：什么都不做，别把光标推走
-  if (next.every((line, index) => line === lines[index])) return
-  const offsets = [0]
-  for (let index = 1; index < lines.length; index++) offsets.push(offsets[index - 1] + lines[index - 1].length + 1)
-  /** 旧坐标 → 新坐标：先补上前面几行的增减，再补本行内的位移。 */
-  const shiftTo = position => {
-    const local = Math.max(0, Math.min(value.length, position) - blockStart)
-    let index = 0
-    while (index + 1 < lines.length && offsets[index + 1] <= local) index++
-    const column = local - offsets[index]
-    let delta = 0
-    for (let before = 0; before < index; before++) delta += outdent ? -removed[before] : 2
-    return blockStart + offsets[index] + delta + column + (outdent ? -Math.min(column, removed[index]) : 2)
+function indentSelection(node, tab, outdent) {
+  if (!outdent && node.selectionStart === node.selectionEnd) { insertText(node, '  '); return }
+  const command = outdent ? sourceTabKey.shift : sourceTabKey.run
+  command(nativeCommandTarget(node, tab))
+}
+
+/** Reserve the host keys only while a writable source editor with line comments has focus. */
+function bindSourceComments(shell, shortcuts, tabFor) {
+  const selector = '[data-line-comment]:not([data-line-comment=""])'
+  let release, chordUntil = 0
+  const blur = () => { release?.(); release = undefined; chordUntil = 0 }
+  const focus = node => {
+    if (!shell.contains(node) || !node?.matches?.(selector) || release) return
+    const mod = shortcuts?.platform === 'macos' ? 'Cmd' : 'Ctrl'
+    release = shortcuts?.registerFixed?.({
+      id: 'world.vscode.line-comments', label: () => 'VSCode 行注释', group: 'input',
+      keys: [`${mod}+/`, `${mod}+K ${mod}+C`, `${mod}+K ${mod}+U`],
+      bindings: ['Slash', 'KeyK'].map(code => ({code, modifiers: ['primary']})),
+    })
   }
-  const nextStart = shiftTo(start)
-  const nextEnd = shiftTo(end)
-  node.setSelectionRange(blockStart, blockEnd)
-  insertText(node, next.join('\n'))
-  node.setSelectionRange(nextStart, nextEnd)
+  const focusIn = event => focus(event.target)
+  const keydown = event => {
+    const node = event.target
+    if (!node.matches?.(selector) || event.defaultPrevented) return
+    if (event.isComposing || event.keyCode === 229) { chordUntil = 0; return }
+    const key = event.key.toLowerCase()
+    if (['control', 'meta', 'shift', 'alt'].includes(key)) return
+    const pending = performance.now() < chordUntil
+    chordUntil = 0
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
+    const mode = key === '/' || event.code === 'Slash' ? 'toggle'
+      : pending && key === 'c' ? 'add' : pending && key === 'u' ? 'remove' : null
+    if (key !== 'k' && !mode) return
+    event.preventDefault(); event.stopPropagation()
+    if (key === 'k') { chordUntil = performance.now() + 5000; return }
+    const target = node.matches('textarea') ? nativeCommandTarget(node, tabFor(node.dataset.sourceTab)) : EditorView.findFromDOM(node)
+    if (target) commentLines(target, node.dataset.lineComment, mode)
+  }
+  focus(shell.ownerDocument.activeElement)
+  shell.addEventListener('focusin', focusIn)
+  shell.addEventListener('focusout', blur)
+  shell.addEventListener('keydown', keydown, true)
+  return () => {
+    blur()
+    shell.removeEventListener('focusin', focusIn)
+    shell.removeEventListener('focusout', blur)
+    shell.removeEventListener('keydown', keydown, true)
+  }
 }
 
 /**
- * 行命令（移动行 / 复制行 / 切换注释）落盘。
+ * 移动行 / 复制行。
  * 只替换真正变了的 `from`~`to` 那一段：整段替换在 5 万行（1.4MB）的文件里要 120ms 以上，
  * 而移动一行实际只动两行文本。
  */
@@ -428,6 +466,87 @@ export function VscodeGlyph({ size = 48 }) {
 function unwrap(result) {
   if (result?.ok === false) throw Object.assign(new Error(result.error?.message || 'Workspace request failed'), { code: result.error?.code })
   return result?.ok === true && Object.hasOwn(result, 'value') ? result.value : result
+}
+
+/** A World menu, not an OS select: the top layer escapes the scrolling explorer and picker. */
+function ProjectVersionMenu({ label, current, pending, versions, onSelect }) {
+  const [open, setOpen] = React.useState(false)
+  const trigger = React.useRef(null), popup = React.useRef(null)
+  const caption = code => versions.includes(code) ? `PB ${(code / 10).toFixed(1)}` : `PB ${code ?? '?'}`
+  const close = () => { setOpen(false); trigger.current?.focus({ preventScroll: true }) }
+  React.useLayoutEffect(() => {
+    if (!open) return
+    const menu = popup.current, button = trigger.current, rect = button.getBoundingClientRect()
+    menu.showPopover?.()
+    const shell = button.closest('.world-vscode-window').getBoundingClientRect()
+    const top = Math.max(0, shell.top), bottom = Math.min(window.innerHeight, shell.bottom)
+    const above = rect.top - top, below = bottom - rect.bottom
+    const up = menu.offsetHeight > below && above > below
+    menu.style.setProperty('--version-menu-space', `${Math.max(0, up ? above : below)}px`)
+    menu.style.top = `${up ? rect.top - menu.offsetHeight : rect.bottom}px`
+    menu.style.left = `${Math.max(0, shell.left, Math.min(rect.right, window.innerWidth) - menu.offsetWidth)}px`
+    const selected = menu.querySelector('[aria-checked="true"]') || menu.firstElementChild
+    selected.focus({ preventScroll: true }); selected.scrollIntoView({ block: 'nearest' })
+    const dismiss = event => { if (!menu.contains(event.target) && !button.contains(event.target)) setOpen(false) }
+    const hide = () => setOpen(false)
+    document.addEventListener('pointerdown', dismiss, true)
+    document.addEventListener('focusin', dismiss, true)
+    document.addEventListener('scroll', dismiss, true)
+    window.addEventListener('resize', hide)
+    window.addEventListener('blur', hide)
+    return () => {
+      document.removeEventListener('pointerdown', dismiss, true)
+      document.removeEventListener('focusin', dismiss, true)
+      document.removeEventListener('scroll', dismiss, true)
+      window.removeEventListener('resize', hide)
+      window.removeEventListener('blur', hide)
+    }
+  }, [open])
+  const keys = event => {
+    if (event.key === 'Tab') { close(); return }
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); return }
+    const items = Array.from(popup.current.children), index = items.indexOf(event.target)
+    const next = { ArrowDown: (index + 1) % items.length, ArrowUp: (index + items.length - 1) % items.length,
+      Home: 0, End: items.length - 1 }[event.key]
+    if (next != null) { event.preventDefault(); event.stopPropagation(); items[next].focus() }
+  }
+  return h('span', { className: 'world-pb-version' },
+    h('button', { ref: trigger, type: 'button', className: 'world-vscode-sidebar-act world-pb-version-trigger',
+      'aria-label': `${label}：${caption(pending ?? current)}`, title: label, 'aria-haspopup': 'menu', 'aria-expanded': open,
+      'aria-disabled': Boolean(pending), onClick: () => !pending && setOpen(!open),
+      onKeyDown: e => { if (!pending && ['ArrowDown','ArrowUp'].includes(e.key)) { e.preventDefault(); setOpen(true) } },
+    }, caption(pending ?? current), h('span', { 'aria-hidden': true }, '▾')),
+    open && h('div', { ref: popup, popover: 'manual', role: 'menu', 'aria-label': label,
+      className: 'world-context-menu world-pb-version-menu', onKeyDown: keys },
+    (current != null && !versions.includes(current) ? [current, ...versions] : versions).map(code =>
+      h('button', { key: code, type: 'button', role: 'menuitemradio', tabIndex: -1, 'aria-checked': current === code,
+        onClick: () => { close(); if (code !== current) onSelect(code) },
+      }, h('span', { 'aria-hidden': true }, current === code ? '✓' : ''), caption(code)))))
+}
+
+// Script links can arrive after the editing commands are painted. Anchor in the actual
+// editor's padding box (including a docked window), not the browser or the Script scroller.
+function fitScriptMenu(menu, shell, anchor) {
+  const gap = 8 // same inset as the other context menus
+  const fit = () => {
+    const rect = shell.getBoundingClientRect(), viewport = window.visualViewport
+    const ox = rect.left + shell.clientLeft, oy = rect.top + shell.clientTop
+    const vx = viewport?.offsetLeft || 0, vy = viewport?.offsetTop || 0
+    const left = Math.max(0,vx-ox) + gap, top = Math.max(0,vy-oy) + gap
+    const right = Math.min(shell.clientWidth,vx+(viewport?.width ?? window.innerWidth)-ox) - gap
+    const bottom = Math.min(shell.clientHeight,vy+(viewport?.height ?? window.innerHeight)-oy) - gap
+    menu.style.maxWidth = `${Math.max(0,right-left)}px`
+    menu.style.maxHeight = `${Math.max(0,bottom-top)}px`
+    const x = anchor.x-ox, y = anchor.y-oy, w = menu.offsetWidth, h = menu.offsetHeight
+    menu.style.left = `${Math.max(left, Math.min(x,right-w))}px`
+    menu.style.top = `${Math.max(top, Math.min(y+h <= bottom ? y : y-h,bottom-h))}px`
+  }
+  fit()
+  const observer = new ResizeObserver(fit)
+  observer.observe(shell); observer.observe(menu)
+  const viewport = window.visualViewport || window
+  viewport.addEventListener('resize',fit)
+  return () => { observer.disconnect(); viewport.removeEventListener('resize',fit) }
 }
 
 function joinPath(parent, name) {
@@ -480,17 +599,20 @@ function isLocked(tab) {
 
 const codeView = tab => largeSource(tab) || Boolean(tab?.foldEditor && !tab.kind)
 
-const painterPath = path => /\.sr[wudam]$/i.test(path)
+const isEmbeddedResource = path => vscodeExtensions.getSnapshot()?.isEmbeddedResourcePath?.(path)
+// Hand every embedded resource to the existing DSH slot, including formats unknown to World.
+const isDocumentPreviewPath = path => isOfficeDocument(path) || isEmbeddedResource(path)
+const painterPath = path => !!vscodeExtensions.getSnapshot()?.painterPath(path)
 // Flatten visible strips, not the document array: dragging tabs changes the deck order.
 // Painter children describe one file; chat, diff and docked applications aren't files.
-function fileSessionOf(tabs, deck, activeId) {
+function fileSessionOf(tabs, deck, activeId, projectFolder) {
   const bySlot = new Map(tabs.filter(t => !t.kind || t.kind === 'document' || t.designKey).map(t => [t.designKey || t.id, t]))
   const files = []
   let active = ''
   const add = id => {
     const tab = bySlot.get(id)
     if (!tab) return
-    files.push({ path: tab.path, pinned: !!(tab.designKey ? tab.designPinned : tab.pinned), design: !!(tab.designKey || tab.openAsDesign) })
+    files.push({ path: tab.path, ...(sameFolder(tab.root,projectFolder)?{projectFile:true}:{}), pinned: !!(tab.designKey ? tab.designPinned : tab.pinned), design: !!(tab.designKey || tab.openAsDesign) })
     if (tab.id === activeId || (tab.designKey && deck.parents[id]?.active === activeId)) active = tab.path
   }
   for (const id of memberIds(deck.root)) {
@@ -513,7 +635,7 @@ function restoreFileTabs(saved, rootFor) {
     if (typeof file?.path !== 'string') continue
     const path = normalizePath(file.path)
     if (!/^(?:[a-z]:\/|\/)/i.test(path) || /[\x00-\x1f]|(?:^|\/)\.{1,2}(?:\/|$)/.test(path) || seen.has(path)) continue
-    const root = rootFor(path)
+    const root = rootFor(path,file)
     if (!withinFolder(path, root)) continue
     seen.add(path)
     tabs.push({ id: `restored-${tabs.length}`, path, root, pinned: file.pinned === true, openAsDesign: file.design === true && painterPath(path),
@@ -523,7 +645,7 @@ function restoreFileTabs(saved, rootFor) {
 }
 
 function isDirty(tab) {
-  if (tab?.designKey) return Boolean(tab.srw.needsReview) || editsDirty(tab.srw.edits)
+  if (tab?.designKey) return Boolean(tab.srw.needsReview) || tab.srw.extension.editsDirty(tab.srw.edits)
   if (!tab?.document || isLocked(tab)) return false
   // 虚拟化视图的文本在 CodeMirror 里，tab 上只留一个「动过没有」的标记。
   if (tab.document.large) return Boolean(tab.edited)
@@ -537,6 +659,24 @@ function FolderIcon({ open }) {
       d: open ? 'M1.5 5.5V4h4l1.5 1.5H14v1.5H1.5zM1.5 7h12.5l-1.2 6H2.7L1.5 7z' : 'M1.5 4h4l1.5 1.5H14v8H1.5V4z',
       fill: 'currentColor', opacity: open ? .95 : .8,
     }))
+}
+
+// Last resort if the host has no registered UI flow but exposes its directory-picker service.
+function DirectoryPickerRequest({ getDirectoryPicker, onPicked, onCancel, onError }) {
+  const callbacks = React.useRef(); callbacks.current = { getDirectoryPicker, onPicked, onCancel, onError }
+  React.useEffect(() => {
+    let live = true
+    Promise.resolve().then(() => {
+      if (!live) return null
+      const api = callbacks.current.getDirectoryPicker?.()
+      if (!api?.pick) throw new Error('当前会话不能打开宿主目录选择器；可直接在文件列表中选择工程。')
+      return api.pick()
+    }).then(unwrap).then(path => {
+      if (live) { if (path) callbacks.current.onPicked(path); else callbacks.current.onCancel() }
+    }).catch(error => { if (live) callbacks.current.onError(error.message || String(error)) })
+    return () => { live = false }
+  }, [])
+  return null
 }
 
 function FileIcon() {
@@ -576,21 +716,43 @@ const markedText = match => {
 
 // A search response is an immutable snapshot. Scrolling the editor or typing in Find
 // must not rebuild every highlighted hit in the workspace search sidebar.
-const SearchHits = React.memo(function SearchHits({ file, revealRef }) {
-  return file.matches.map(match => h('button', {
+const SearchHits = React.memo(function SearchHits({ file, revealRef, pageRef }) {
+  const [page,setPage] = React.useState(null), pending = React.useRef(null)
+  React.useLayoutEffect(() => () => pending.current?.abort(), [file])
+  const shown = page?.file === file ? page : {offset:0,matches:file.matches}, size=file.matches.length
+  const turn = async offset => {
+    pending.current?.abort()
+    if (!offset) { setPage(null); return }
+    const controller=new AbortController(); pending.current=controller
+    setPage({...shown,file,busy:true,error:''})
+    try {
+      const result=await pageRef.current(file,offset,size,controller.signal)
+      if (controller.signal.aborted) return
+      if (file.count !== result.count || !result.matches.length) throw Error('搜索内容已变化，请重新搜索。')
+      setPage({file,offset,matches:result.matches})
+    } catch (error) { if (!controller.signal.aborted) setPage({...shown,file,busy:false,error:error.message}) }
+  }
+  return h(React.Fragment,null,shown.matches.map(match => h('button', {
     key: `${match.line}:${match.column}`, type: 'button', className: 'world-vscode-search-hit',
-    title: `${file.path}:${match.line}`, onClick: () => revealRef.current(file.path, match),
+    title: `${file.path}:${match.line}:${match.column+1}`, onClick: () => revealRef.current(file, match),
   },
   h('span', { className: 'world-vscode-search-line' }, match.line),
   h('span', { className: 'world-vscode-search-text' },
-    match.prefix ? '…' : null, markedText(match), match.suffix ? '…' : null)))
+    match.prefix ? '…' : null, markedText(match), match.suffix ? '…' : null))),
+    file.count>size && h('div',{className:'world-vscode-git-actions','aria-label':'搜索结果翻页'},
+      h('button',{type:'button',disabled:shown.busy || shown.offset===0,onClick:()=>turn(Math.max(0,shown.offset-size))},'上一页'),
+      h('span',null,`${shown.offset+1}–${shown.offset+shown.matches.length} / ${file.count}`),
+      h('button',{type:'button',disabled:shown.busy || shown.offset+size>=file.count,onClick:()=>turn(shown.offset+size)},'下一页')),
+    shown.error && h('small',{role:'status'},shown.error))
 })
 
 // Keep inactive tab headers out of unrelated focus/caret updates. Selection, dirty
 // and pin state are explicit props (design sessions also mutate outside the tab object).
-const EditorTabHeader = React.memo(function EditorTabHeader({ tab, isParent, selected, current, dirtyTab, pinned, customLabel, windowKey, activeTabRef, actions }) {
+const EditorTabHeader = React.memo(function EditorTabHeader({ tab, isParent, selected, current, dirtyTab, pinned, customLabel, designSource, windowKey, activeTabRef, actions }) {
   const chat = tab.kind === 'chat', name = baseName(tab.path)
   const label = customLabel || (chat ? '对话' : name)
+  // Painter children have synthetic paths such as srw-4/Script; only the owner identifies the file.
+  const objectTitle = designSource && (nativePath(designSource).match(/[^\\/]+\.pb[ld][\\/][^\\/]+$/i)?.[0] || baseName(designSource))
   return h('div', {
     ref: selected && !isParent ? activeTabRef : null,
     role: 'tab',
@@ -598,20 +760,19 @@ const EditorTabHeader = React.memo(function EditorTabHeader({ tab, isParent, sel
     onDragStart: event => {
       actions.current.draggedTab.current = tab.id
       event.dataTransfer.setData(TAB_DRAG_TYPE, JSON.stringify({ windowKey, id: tab.id }))
-      event.dataTransfer.effectAllowed = 'move'
+      event.dataTransfer.effectAllowed = designSource || !tab.kind || tab.kind === 'document' ? 'copyMove' : 'move'
     },
     'aria-selected': current,
     tabIndex: current ? 0 : -1,
     'data-tab-id': tab.id, 'data-parent-tab': isParent ? tab.id : undefined,
-    onContextMenu: event => actions.current.openTabMenu(event, tab.id),
+    onContextMenu: event => actions.current.openTabMenu(event, tab.id, designSource ? { designHeader: true } : undefined),
     className: `world-vscode-tab${selected ? ' active' : ''}${current && !selected ? ' is-current' : ''}${pinned ? ' is-pinned' : ' preview'}${tab.kind === 'diff' ? ' is-diff' : ''}${chat ? ' is-chat' : ''}${dirtyTab ? ' is-dirty' : ''}${tab.stale ? ' is-stale' : ''}`,
-    title: tab.kind === 'app' ? `${label} · 拖到内容区边缘分屏；关闭标签还原独立窗口` : chat
+    title: objectTitle || (tab.kind === 'app' ? `${label} · 拖到内容区边缘分屏；关闭标签还原独立窗口` : chat
       ? '与当前 dsh 会话对话'
-      // 设计视图的 path 是「父组/视图名」，悬停时只给视图名，别把内部 key 露出来
       : tab.kind === 'srw-view' ? label
       : tab.kind === 'diff'
         ? `${tab.path} · ${tab.commit ? `提交 ${tab.commit.slice(0, 7)}` : tab.staged ? '已暂存' : tab.untracked ? '未跟踪' : '工作区'} Diff`
-        : tab.pinned ? tab.path : `${tab.path} · 预览标签（在文件树双击可锁定）`,
+        : tab.pinned ? tab.path : `${tab.path} · 预览标签（在文件树双击可锁定）`),
     onClick: () => actions.current.activateTab(tab.id),
     onDoubleClick: () => actions.current.pinTab(tab.id),
     onAuxClick: event => {
@@ -629,7 +790,7 @@ const EditorTabHeader = React.memo(function EditorTabHeader({ tab, isParent, sel
     isParent ? h(FolderIcon, { open: selected }) : chat ? h(ChatIcon) : h(FileIcon)),
   tab.kind === 'diff' ? h('i', { className: 'world-vscode-tab-diffmark', 'aria-hidden': true }, '±') : null,
   // 标签等宽（见 styles.css），长名字必然省略：把全名挂在 title 上，别让人猜。
-  h('span', { className: 'world-vscode-tab-name', title: label }, tab.commit ? `${label} · ${tab.commit.slice(0, 7)}` : label),
+  h('span', { className: 'world-vscode-tab-name', title: objectTitle || label }, tab.commit ? `${label} · ${tab.commit.slice(0, 7)}` : label),
   tab.stale ? h('i', { className: 'world-vscode-tab-stale', title: '磁盘上的文件已被外部修改' }, '●') : null,
   dirtyTab ? h('i', { className: 'world-vscode-tab-dirty', title: '未保存' }, '●') : null,
   h('button', {
@@ -644,13 +805,14 @@ function entryIconClass(name) {
   if (ext === 'js' || ext === 'mjs' || ext === 'jsx' || ext === 'ts' || ext === 'tsx') return 'is-js'
   if (ext === 'json') return 'is-json'
   if (ext === 'md' || ext === 'txt') return 'is-md'
-  if (ext === 'pbt' || ext === 'exe' || ext === 'pbl' || ext === 'pbd') return 'is-pb'
+  if (isPbProject(name) || libraryPath(name)) return 'is-pb'
   return 'is-file'
 }
 
 /** Desktop file links and explorer rows must enter through the same project resolver. */
 export const PROJECT_DRAG_TYPE = 'application/x-world-project-path'
-export const isProjectEntry = name => /\.(?:pbt|exe|zip)$/i.test(name)
+const isPbProject = name => !!vscodeExtensions.getSnapshot()?.isPbProject(name)
+export const isProjectEntry = name => isPbProject(name) || /\.zip$/i.test(name)
 const resolvingProjects = new WeakMap()
 export const projectOpeningText = path => `正在打开 ${baseName(path)}…`
 export function resolveProject(rpc, path, sessionId) {
@@ -660,18 +822,16 @@ export function resolveProject(rpc, path, sessionId) {
   if (!jobs.has(key)) jobs.set(key, requestProject(rpc, path, sessionId).finally(() => jobs.delete(key)))
   return jobs.get(key)
 }
-async function requestProject(rpc, path, sessionId) {
+async function requestProject(rpc, path, sessionId, registration) {
   const zip = /\.zip$/i.test(path)
-  const endpoints = zip ? ['world-vscode-source/open-zip'] : /\.pbt$/i.test(path)
-    ? ['pbnpm-pbd-project/open', 'pbnpm-project/open'] : ['pbnpm-pbd-project/open']
-  let reason = zip ? 'ZIP 服务不可用' : '请检查 PowerBuilder 插件'
-  for (const endpoint of endpoints) {
-    try {
-      const value = unwrap(await rpc.call('/api', endpoint, zip ? { path, sessionId } : { path }))
-      if (value?.path) return normalizePath(value.path)
-    } catch (error) { reason = error.message || String(error) }
+  if (!zip) {
+    const extension = vscodeExtensions.getSnapshot()
+    if (!extension?.isPbProject(path)) throw new Error('无法打开此工程类型。')
+    return normalizePath(await extension.openProject(rpc, path, registration))
   }
-  throw new Error(`无法打开${zip ? ' ZIP' : ' PowerBuilder'} 工程 ${baseName(path)}：${reason}`)
+  const value = unwrap(await rpc.call('/api', 'world-vscode-source/open-zip', { path, sessionId }))
+  if (!value?.path) throw new Error('无法打开 ZIP 工程。')
+  return normalizePath(value.path)
 }
 
 function dirName(path) {
@@ -739,7 +899,7 @@ function ErrorNote({ text, onDismiss, onCopied }) {
           onClick: async () => { onCopied?.(await writeClipboard(String(text))) },
         }, '复制'),
         onDismiss ? h('button', {
-          type: 'button', className: 'world-vscode-error-action', title: '关闭', onClick: onDismiss,
+          type: 'button', className: 'world-vscode-error-action world-icon-button', title: '关闭', onClick: onDismiss,
         }, '×') : null)),
     h('div', { className: 'world-vscode-error-text' }, String(text)))
 }
@@ -867,9 +1027,10 @@ function dirNote(listing) {
   return listing.entries.length ? '' : '空目录'
 }
 
-const libraryPath = path => /\.pb[ld]$/i.test(path)
+const libraryPath = path => !!vscodeExtensions.getSnapshot()?.libraryPath(path)
 function libraryTree(full, listing, depth, expanded, actions, children) {
-  return [['最近修改', listing.recentObjects || []], ...pbGroups(listing.entries)].map(([label, items]) => {
+  const { pbGroups, groupKey } = vscodeExtensions.getSnapshot()
+  return [['最近修改', listing.recentObjects || []], ...pbGroups(listing.entries, full)].map(([label, items]) => {
     const id = groupKey(full, label), visible = expanded.has(id)
     return h(React.Fragment, { key: id }, h('button', {
       type: 'button', className: 'world-vscode-file is-dir', 'aria-expanded': visible,
@@ -881,12 +1042,31 @@ function libraryTree(full, listing, depth, expanded, actions, children) {
   })
 }
 
-function TreeNode({ grouped, parent, entry, depth, expanded, tree, selected, gitStates, actions }) {
+// Virtual expansion/cache keys never become filesystem paths, even with an identically named folder.
+const otherKey = (root, dir='') => `${root}\0other:${dir}`
+const parentFolder = path => normalizePath(normalizePath(path).replace(/[^/]+$/,''))
+function otherDirectoryKeys(root, original, dir) {
+  const base=withinFolder(dir,root) || sameFolder(dir,root) ? root : original
+  const keys=[otherKey(root)]; let path=base
+  for (const part of dir.slice(base.length).split('/').filter(Boolean)) {
+    path=joinPath(path,part);keys.push(otherKey(root,path))
+  }
+  return keys
+}
+function OtherRows({entries, parent, depth, ...props}) {
+  const [limit,setLimit]=React.useState(200)
+  return h(React.Fragment,null,
+    entries.slice(0,limit).map(entry=>h(TreeNode,{...props,key:entry.path,parent,entry,depth})),
+    entries.length>limit && h('button',{type:'button',className:'world-vscode-file',onClick:()=>setLimit(n=>n+200),
+      style:{paddingLeft:8+depth*14}},`显示更多（${limit} / ${entries.length}）`))
+}
+function TreeNode({ grouped, parent, entry, depth, expanded, tree, selected, gitStates, actions, otherRoot }) {
   const full = entry.path ? normalizePath(entry.path) : joinPath(parent, entry.name)
   const isDir = entry.type === 'directory'
-  const project = !isDir && isProjectEntry(entry.name) && !/\.zip\.workspace\//i.test(full)
-  const open = expanded.has(full)
-  const listing = isDir && open ? tree.get(full) : null
+  const project = !isDir && !isEmbeddedResource(full) && isProjectEntry(entry.name) && !/\.zip\.workspace\//i.test(full)
+  const id = otherRoot ? otherKey(otherRoot,full) : full
+  const open = expanded.has(id)
+  const listing = isDir && open ? tree.get(id) : null
   const note = isDir && open ? dirNote(listing) : ''
   const status = gitStates?.get(full)
   const children = (items, extraDepth = 0) => items.map(child => h(TreeNode, {
@@ -903,18 +1083,19 @@ function TreeNode({ grouped, parent, entry, depth, expanded, tree, selected, git
       style: { paddingLeft: 8 + depth * 14 },
       title: `${isDir ? full : project ? `${full} · 点击作为${/\.zip$/i.test(full) ? ' ZIP' : ' PowerBuilder'} 工程打开` : `${full} · 双击锁定标签`}${status ? ` · Git：${status.label}` : ''}`,
       'aria-expanded': isDir ? open : undefined,
-      onPointerEnter: isDir && !open ? event => { if (event.pointerType === 'mouse') actions.current.warmDir(full) } : undefined,
+      onPointerEnter: isDir && !open && !otherRoot ? event => { if (event.pointerType === 'mouse') actions.current.warmDir(full) } : undefined,
       onPointerLeave: isDir ? () => actions.current.warmDir(null) : undefined,
-      onClick: () => isDir ? actions.current.toggleDir(full) : project ? actions.current.openProject(full) : actions.current.openFile(full, false),
+      onClick: () => isDir ? actions.current.toggleDir(id) : project ? actions.current.openProject(full) : actions.current.openFile(full, false),
       onDoubleClick: () => { if (!isDir && !project) actions.current.openFile(full, true) },
-      onContextMenu: event => actions.current.openFileMenu(event, full),
+      onContextMenu: event => actions.current.openFileMenu(event, full, isDir),
     },
     isDir ? h(Twist, { open }) : h(TwistSpacer),
     h('span', { className: `world-vscode-file-icon ${isDir ? 'is-dir' : entryIconClass(entry.name)}` },
       isDir ? h(FolderIcon, { open }) : h(FileIcon)),
     h('span', { className: 'world-vscode-file-name' }, entry.name),
+    otherRoot && entry.note && h('span',{className:'world-vscode-root-note'},entry.note),
     status && h('span', { className: `world-vscode-git-state ${stateClass(status.letter)}`, 'aria-hidden': true }, status.letter)),
-    listing?.entries && (grouped || libraryPath(full) ? libraryTree(full, listing, depth + 1, expanded, actions, children) : children(listing.entries)),
+    listing?.entries && (otherRoot ? h(OtherRows,{entries:listing.entries,parent:full,depth:depth+1,expanded,tree,selected,gitStates,actions,otherRoot}) : grouped || libraryPath(full) ? libraryTree(full, listing, depth + 1, expanded, actions, children) : children(listing.entries)),
     note
       ? h('div', { className: 'world-vscode-tree-note', role: 'status', style: { paddingLeft: 26 + depth * 14 } }, note)
       : null)
@@ -922,12 +1103,22 @@ function TreeNode({ grouped, parent, entry, depth, expanded, tree, selected, git
 
 // Window focus, caret and scroll updates do not change the explorer. Only rebuild
 // the row subtree when its displayed data changes; events use the latest committed actions.
-const ExplorerRows = React.memo(function ExplorerRows({ treeRoot, collectionMode, tree, expanded, selected, gitStates, pbLibraries, application, actions }) {
+const ExplorerRows = React.memo(function ExplorerRows({ treeRoot, collectionMode, tree, expanded, selected, gitStates, pbLibraries, application, actions, otherFiles }) {
   const listing = tree.get(treeRoot)
+  const libraries=React.useMemo(()=>otherFiles ? Array.from(pbLibraries.values(),name=>({name,type:'directory'})) : EMPTY_FILES,[pbLibraries,otherFiles])
   const rows = (entries, extraDepth = 0) => entries.map(entry => h(TreeNode, {
     key: entry.path || entry.name, parent: treeRoot, entry, depth: 1 + extraDepth, expanded, tree, selected, gitStates, actions,
     grouped: entry.type === 'directory' && pbLibraries.has(entry.name.toLowerCase()),
   }))
+  if (otherFiles) {
+    const id=otherKey(treeRoot), open=expanded.has(id), more=tree.get(id)
+    const app=application && {name:`应用程序 · ${application.name}`,type:'file',path:joinPath(joinPath(treeRoot,application.library),application.name)}
+    return h(React.Fragment,null,rows(app?[app,...libraries]:libraries),h('button',{
+      type:'button',className:'world-vscode-file is-dir','aria-expanded':open,style:{paddingLeft:22},onClick:()=>actions.current.toggleDir(id),
+    },h(Twist,{open}),h(FolderIcon,{open}),h('span',{className:'world-vscode-file-name'},'其他文件')),
+    open && (more?.error || !more?.entries?.length ? h('div',{className:'world-vscode-tree-note',role:'status'},more?.entries?.length===0 && !more.loading && !more.error?'没有其他文件。':dirNote(more))
+      : h(OtherRows,{entries:more.entries,parent:treeRoot,depth:2,expanded,tree,selected,gitStates,actions,otherRoot:treeRoot})))
+  }
   if (application && !collectionMode && listing?.entries) {
     const path = joinPath(joinPath(treeRoot, application.library), application.name)
     return rows([{ name: `应用程序 · ${application.name}`, type: 'file', path }, ...listing.entries])
@@ -1101,9 +1292,7 @@ function VscodeChat({ active, sessionId, boundSessionId, rootPath, rpc, sessions
     const dirty = context.dirty ? '（未保存）' : ''
     if (!withSelection || !context.selection) return `【编辑器上下文】${context.path}\n光标：第 ${context.line} 行，第 ${context.column} 列${dirty}\n`
     const selection = context.selection, language = languageOf(context.path) || ''
-    const raw = selection.text.replace(/\n+$/, '')
-    const body = raw.length > 20000
-      ? `${raw.slice(0, 20000)}\n…（已截断，完整内容见文件）` : raw
+    const body = selectionQuoteBody(selection)
     const range = selection.from === selection.to ? `第 ${selection.from} 行` : `第 ${selection.from}-${selection.to} 行`
     return `【编辑器上下文】${context.path} ${range}${dirty}\n\`\`\`${language}\n${body}\n\`\`\`\n`
   }
@@ -1213,11 +1402,11 @@ const noTests = { rows: new Map(), gutter: new Map() }
 // the file, not to whichever pane most recently had focus.
 const testPlans = new WeakMap(), largeTestPlans = new WeakMap()
 function fileTests(tab) {
-  if (!tab?.document || tab.kind || !/\.(md|markdown)$/i.test(tab.path)) return noTests
+  if (!vscodeExtensions.getSnapshot() || !tab?.document || tab.kind || !/\.(md|markdown)$/i.test(tab.path)) return noTests
   if (tab.document.large) return largeTestPlans.get(tab.document) || noTests
   const text = tabText(tab), cached = testPlans.get(tab)
   if (cached?.text === text) return cached
-  const plan = {text, ...testPlan(markdownTestBlocks(text))}; testPlans.set(tab, plan); return plan
+  const plan = {text, ...testPlan(vscodeExtensions.getSnapshot().markdownTestBlocks(text))}; testPlans.set(tab, plan); return plan
 }
 function testPlan(blocks) {
   const rows = new Map(), gutter = new Map()
@@ -1253,7 +1442,7 @@ function foldArrow(line, rows, action) {
     title: `折叠第 ${line} 行代码块 · 切换到代码视图`, 'aria-label': `折叠第 ${line} 行代码块`, 'aria-expanded': true,
     onMouseDown: e => e.preventDefault(), onClick: () => action({line, endLine})}, null)
 }
-function SplitSource({ tab, onFold, testRows, runTest, testsDisabled, wrap, phone, bookmarks, active, inputRef, onFocus, onChange, onCaret }) {
+function SplitSource({ tab, readIndex, onShowChange, onFold, testRows, runTest, testsDisabled, wrap, phone, bookmarks, active, inputRef, onFocus, onChange, onCaret }) {
   const highlight = React.useMemo(() => createHighlighter(), [])
   const input = React.useRef(null), measure = React.useRef(null)
   const foldRows = React.useRef(null)
@@ -1263,6 +1452,7 @@ function SplitSource({ tab, onFold, testRows, runTest, testsDisabled, wrap, phon
   const [metrics, setMetrics] = React.useState({ width: 0, height: 0, tops: EMPTY_TOPS })
   const lastMetrics = React.useRef(metrics)
   const [composing, setComposing] = React.useState(false)
+  const changes = useNativeChanges(readIndex, tab.path, tab.draft)
   const starts = React.useMemo(() => nativeIndex(tab.draft, tab.document), [tab.draft, tab.document])
   const count = starts.length
   React.useLayoutEffect(() => {
@@ -1329,18 +1519,18 @@ function SplitSource({ tab, onFold, testRows, runTest, testsDisabled, wrap, phon
     const gutterRows = [], highlightRows = []
     for (let i = first; i < last; i++) {
       const top = (tops ? tops[i] : i * lineHeight) - origin
-      gutterRows.push(h('div', { key: i, className: 'world-vscode-gutter-row is-absolute', style: { top } }, gutterCells(i + 1, folds, range => onFold(tab.id, range), testRows, runTest, testsDisabled, null, phone)))
+      gutterRows.push(nativeGutterRow(changes, i + 1, { key: i, className: 'world-vscode-gutter-row is-absolute', style: { top, height: tops ? tops[i+1] - tops[i] : undefined } }, gutterCells(i + 1, folds, range => onFold(tab.id, range), testRows, runTest, testsDisabled, null, phone), onShowChange))
       if (ready) highlightRows.push(h('div', { key: i, 'data-word-row': i, className: `world-vscode-hl-line${wrap ? ' is-wrap' : ''}`,
         style: { position: 'absolute', top, left: 0 },
       }, wordRow(tokens?.lines[i], rowText(tab.draft, starts, i), words.pattern)))
     }
     return { gutterRows, highlightRows }
-  }, [first, last, tops, origin, lineHeight, tokens, ready, wrap, starts, tab.draft, words.pattern, folds, onFold, testRows, runTest, testsDisabled, phone])
+  }, [changes, onShowChange, first, last, tops, origin, lineHeight, tokens, ready, wrap, starts, tab.draft, words.pattern, folds, onFold, testRows, runTest, testsDisabled, phone])
   const offset = origin - scroll.top
   return h('div', { className: 'world-vscode-editor-content', style: {
     ...gutterStyle(gutter, folds, testRows, phone), '--vscode-line-height': `${lineHeight}px`, '--vscode-font-size': `${phone ? FONT_SIZE_PHONE : 13}px`,
   } },
-  h('div', { className: 'world-vscode-gutter', 'aria-hidden': !folds?.size && !(testRows?.size && !phone) },
+  h('div', { className: 'world-vscode-gutter', 'aria-hidden': !changes.length && !folds?.size && !(testRows?.size && !phone) },
     h('div', { className: 'world-vscode-gutter-rows is-absolute', style: { transform: `translateY(${offset}px)` } }, layers.gutterRows)),
   wrap ? h('div', { ref: measure, className: 'world-vscode-measure', 'aria-hidden': true }) : null,
   ready ? h('div', { className: `world-vscode-highlight${tokens && !tokens.plain ? '' : ' is-word-mirror'}`, 'aria-hidden': true, style: { width: metrics.width } },
@@ -1348,6 +1538,7 @@ function SplitSource({ tab, onFold, testRows, runTest, testsDisabled, wrap, phon
   h('textarea', {
     ref, 'data-source-tab': tab.id, className: `world-vscode-textarea world-vscode-split-textarea${ready && tokens && !tokens.plain ? ' is-highlight' : ''}${wrap ? ' is-wrap' : ''}`,
     'aria-label': `编辑 ${baseName(tab.path)}`, defaultValue: tab.draft, readOnly: isLocked(tab),
+    'data-line-comment': isLocked(tab) ? undefined : commentPrefixOf(language),
     spellCheck: false, wrap: wrap ? 'soft' : 'off',
     onFocus: event => { onFocus(); onCaret?.(event.currentTarget) }, onSelect: event => { remember(event.currentTarget); if (active) onCaret?.(event.currentTarget) },
     onScroll: event => { remember(event.currentTarget); setScroll({ top: event.currentTarget.scrollTop, left: event.currentTarget.scrollLeft }) },
@@ -1356,20 +1547,22 @@ function SplitSource({ tab, onFold, testRows, runTest, testsDisabled, wrap, phon
     onChange: event => { words.clear(); onChange(nativeInput(event)) },
     onKeyDown: event => {
       if (isLocked(tab) || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-      if (event.key === 'Tab') { event.preventDefault(); indentSelection(event.currentTarget, event.shiftKey) }
+      if (event.key === 'Tab') { event.preventDefault(); indentSelection(event.currentTarget, tab, event.shiftKey) }
       else if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.altKey) { event.preventDefault(); autoIndent(event.currentTarget) }
     },
   }))
 }
 
-export function VscodeWindow({ toolHistory, replaySearch,
+export function VscodeWindow({ toolHistory, replaySearch, onRunViewer,
   session, remote, rpc, rect, rootPath: rootProp, extraRoots = EMPTY_FILES, windowKey, zIndex = 5, isActive = true,
   pinned = false, onTogglePin, desktopOpeningProject,
   state = 'normal', onClose, onMinimize, onToggleMaximize, collection = null, openRequest = null,
-  fileSession, onFileSessionChange, onDirtyChange, onRootChange, onOpenInNewWindow, onFocusFolder, onDesktopRegister,
+  fileSession, onFileSessionChange, onDirtyChange, onRootChange, onBindProjectSession, onOpenInNewWindow, onFocusFolder, onDesktopRegister,
   onDragStart, onDragMove, onDragEnd, onResizeStart, onActivate, getDirectoryPicker, getShortcuts,
-  sessions, SessionProvider, renderSlot, conversationSeat, immersive = false, docking, dockedApps = EMPTY_FILES,
+  sessions, SessionProvider, renderSlot, renderFactorySlot, conversationSeat, immersive = false, docking, dockedApps = EMPTY_FILES,
 }) {
+  const enabledPB = React.useSyncExternalStore(vscodeExtensions.subscribe, vscodeExtensions.getSnapshot)
+  const [gutterDetails, setGutterDetails] = React.useState(null)
   const [errorDetails, setErrorDetails] = React.useState(null)
   const minimized = state === 'min'
   const maximized = state === 'max'
@@ -1412,17 +1605,22 @@ export function VscodeWindow({ toolHistory, replaySearch,
   // Nested roots use the most specific folder for file operations.
   const workspaceRootFor = path => workspaceRoots.reduce((best, root) => root.length > best.length &&
     (sameFolder(path, root) || withinFolder(path, root)) ? root : best, '')
+  const [pluginRoots, setPluginRoots] = React.useState(null)
+  const [versionEdits, setVersionEdits] = React.useState({})
+  const pbProject = enabledPB && sameFolder(pluginRoots?.currentProject?.root, rootPath) ? pluginRoots.currentProject : null
+  const otherDirectory = enabledPB?.supportsOtherFiles && pbProject?.pbtPath ? parentFolder(pbProject.pbtPath) : ''
+  const autoGit = normalizePath(pbProject?.sourceGitRoot)
   const bindingKey = 'dsh.world.git-folder:' + (/^[a-z]:\//i.test(rootPath) ? rootPath.toLowerCase() : rootPath)
   const bindingCache = React.useRef(new Map())
   const [bindingRevision, bumpBinding] = React.useReducer(n => n + 1, 0)
   const boundGit = React.useMemo(() => {
     if (!rootPath || collectionMode) return ''
     if (bindingCache.current.has(bindingKey)) return bindingCache.current.get(bindingKey)
-    try { return localStorage.getItem(bindingKey) || '' } catch { return '' }
-  }, [bindingKey, rootPath, collectionMode, bindingRevision])
+    try { return localStorage.getItem(bindingKey) ?? autoGit } catch { return autoGit }
+  }, [bindingKey, rootPath, collectionMode, bindingRevision, autoGit])
   const gitRoot = boundGit || rootPath
   const explorerRootFor = filePath => {
-    if (!collectionMode) return workspaceRootFor(filePath) || rootPath
+    if (!collectionMode) return workspaceRootFor(filePath) || (withinFolder(filePath,otherDirectory) ? otherDirectory : rootPath)
     const target = normalizePath(filePath)
     const match = collectionEntries.find(item => target === item.path || (item.type === 'directory' && withinFolder(target, item.path)))
     if (!match) return rootPath
@@ -1432,9 +1630,21 @@ export function VscodeWindow({ toolHistory, replaySearch,
     const dir = match.path.slice(0, index) || '/'
     return /^[a-zA-Z]:$/u.test(dir) ? `${dir}/` : dir
   }
-  const [tabs, setTabs] = React.useState(() => restoreFileTabs(fileSession, path => collectionMode
-    ? explorerRootFor(path) : workspaceRootFor(path) || gitRoot))
+  // PB registrations live beside their target. Restore only previously opened original-folder
+  // tabs before the asynchronous project scan returns, never a root supplied by saved data.
+  const savedProjectFolder=/\.workspace$/i.test(rootPath)?parentFolder(rootPath):''
+  const [tabs, setTabs] = React.useState(() => restoreFileTabs(fileSession, (path,file) => collectionMode
+    ? explorerRootFor(path) : workspaceRootFor(path) || (file.projectFile===true && withinFolder(path,savedProjectFolder)?savedProjectFolder:gitRoot)))
   const [activeId, setActiveId] = React.useState(() => (tabs.find(tab => tab.path === fileSession?.active) || tabs[0])?.id || '')
+  // An open designer owns its draft until it is saved or closed, including during plugin unloading.
+  const pb = enabledPB || tabs.find(tab => tab.srw)?.srw.extension
+  const {
+    projectObjects, groupOf, groupKey, findInScript, scriptContext,
+    callableCache, findMemberDefinition, parsePainter, SrwDesigner, defaultSrwPanels,
+    packSrwLayout, saveSrwLayout, srwPreset, srwViews, acknowledgeEdits,
+    createEdits, designChanges, designText, editsDirty, PBVM_VERSIONS = [],
+    registrationProviders,
+  } = pb || {}
   const [deck, setDeck] = React.useState(emptyDeck)
   const parentSeq = React.useRef(0)
   const bookmarks = React.useRef(new WeakMap())
@@ -1466,10 +1676,9 @@ export function VscodeWindow({ toolHistory, replaySearch,
   }, [settled.parents])
   if (settled !== deck) setDeck(settled)
   // The signature excludes document contents, so typing never schedules a desktop write.
-  const fileSignature = React.useMemo(() => JSON.stringify(fileSessionOf(tabs, settled, activeId)), [tabs, settled, activeId])
+  const fileSignature = React.useMemo(() => JSON.stringify(fileSessionOf(tabs, settled, activeId, otherDirectory || savedProjectFolder)), [tabs, settled, activeId, otherDirectory, savedProjectFolder])
   React.useLayoutEffect(() => { onFileSessionChange?.(windowKey, JSON.parse(fileSignature)) }, [windowKey, onFileSessionChange, fileSignature])
   const { root: visibleLayout, parents } = settled
-  useSrwLifetime(parents)
   const owners = React.useMemo(() => ownership(parents), [parents])
   const outerActive = owners.get(activeId) || activeId
   const visibleTabs = React.useMemo(() => visibleTabIds(visibleLayout).flatMap(id => parents[id] ? visibleTabIds(parents[id].layout) : [id]), [visibleLayout, parents])
@@ -1510,6 +1719,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
     return Number.isFinite(width) && width >= SIDEBAR_MIN && width <= SIDEBAR_MAX ? Math.round(width) : SIDEBAR_DEFAULT
   })
   const [searchText, setSearchText] = React.useState('')
+  const [searchExclude, setSearchExclude] = React.useState('')
   const [searchFlags, setSearchFlags] = React.useState({ caseSensitive: false, regex: false })
   const [searchResult, setSearchResult] = React.useState(null)
   const [searchBusy, setSearchBusy] = React.useState(false)
@@ -1520,6 +1730,10 @@ export function VscodeWindow({ toolHistory, replaySearch,
   const [replacing, setReplacing] = React.useState(false)
   const [searchNotice, setSearchNotice] = React.useState('')
   const [reveal, setReveal] = React.useState(null)
+  const [, refreshNavigation] = React.useReducer(n => n + 1, 0)
+  const navigation = React.useMemo(() => createNavigationHistory(refreshNavigation), [rootPath, session?.id])
+  React.useEffect(() => () => navigation.cancel(), [navigation])
+  const navigateRef = React.useRef(null)
   const [git, setGit] = React.useState(null)
   const [gitPick, setGitPick] = React.useState(null)
   const [gitOp, setGitOp] = React.useState('')
@@ -1535,10 +1749,9 @@ export function VscodeWindow({ toolHistory, replaySearch,
   const [gitClosed, setGitClosed] = React.useState(() => new Set())
   const [commitDraft] = React.useState(createCommitDraft)
   const [picker, setPicker] = React.useState(null)
-  const [quickOpen, setQuickOpen] = React.useState(false)
+  const [importLibrary, setImportLibrary] = React.useState(null)
+  const [quickOpen, setQuickOpen] = React.useState(null)
   const [pickerDraft, setPickerDraft] = React.useState('')
-  /** 别的插件留下的可打开目录：IMA 虚拟工作区、PowerBuilder 工程工作区。 */
-  const [pluginRoots, setPluginRoots] = React.useState(null)
   const [openingProject, setOpeningProject] = React.useState('')
   const projectRequest = React.useRef(false)
   const pendingProject = openingProject || desktopOpeningProject
@@ -1598,6 +1811,9 @@ export function VscodeWindow({ toolHistory, replaySearch,
   const activeTabRef = React.useRef(null)
   const tabsRef = React.useRef(tabs)
   React.useLayoutEffect(() => bindSourceHistory(shellRef.current, id => tabsRef.current.find(t => t.id === id)), [])
+  React.useLayoutEffect(() => {
+    if (isActive && !minimized) return bindSourceComments(shellRef.current, getShortcuts?.(), id => tabsRef.current.find(t => t.id === id))
+  }, [isActive, minimized, getShortcuts])
   const activeIdRef = React.useRef(activeId)
   const treeRef = React.useRef(tree)
   const gitRef = React.useRef(git)
@@ -1609,6 +1825,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
   const resizeRef = React.useRef(null)
   const searchSeq = React.useRef(0)
   const searchAbort = React.useRef(null)
+  const searchTimer = React.useRef(null)
   /** 每个 Diff 标签的请求序号：同一文件连点几次只认最后一次结果。 */
   const diffSeq = React.useRef(new Map())
   /** 每个文件夹上次选中的对话会话；关掉对话标签再打开时还回到那一条。 */
@@ -1620,7 +1837,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
   const pickerOpenRef = React.useRef(false)
   const pickerCardRef = React.useRef(null)
   const desktopHandle = React.useRef(null)
-  pickerOpenRef.current = Boolean(picker || quickOpen || errorDetails)
+  pickerOpenRef.current = Boolean(picker || quickOpen || importLibrary || errorDetails || gutterDetails)
   tabsRef.current = tabs
   activeIdRef.current = activeId
   treeRef.current = tree
@@ -1629,11 +1846,11 @@ export function VscodeWindow({ toolHistory, replaySearch,
   sideViewRef.current = sideView
   sidebarOpenRef.current = sidebarOpen
   sidebarWidthRef.current = sidebarWidth
-  const pbProject = sameFolder(pluginRoots?.currentProject?.root, rootPath) ? pluginRoots.currentProject : null
-  const pbLibraries = React.useMemo(() => new Set((pbProject?.libraryNames || []).map(s => s.toLowerCase())), [pbProject])
-  const objectIndex = React.useMemo(() => projectObjects(async signal => unwrap(await rpc.call('/api',
-    'world-vscode-roots/objects', { root: rootPath, binaryNames: true }, signal))), [rpc, rootPath, session?.id, pbProject?.libraryNames])
-  React.useEffect(() => () => objectIndex.clear(), [objectIndex])
+  const pbLibraries = React.useMemo(() => new Map((pbProject?.libraryNames || []).map(s => [s.toLowerCase(),s])), [pbProject])
+  const objectIndex = React.useMemo(() => projectObjects?.(async signal => unwrap(await rpc.call('/api',
+    'world-vscode-roots/objects', { root: rootPath, binaryNames: true }, signal))), [rpc, rootPath, session?.id, pbProject?.libraryNames, pb])
+  const callables = React.useMemo(() => callableCache?.(),[objectIndex, pb])
+  React.useEffect(() => () => { objectIndex?.clear(); callables?.clear() }, [objectIndex, callables])
   const adoptingApplication = React.useRef(new Set())
   React.useLayoutEffect(() => { adoptingApplication.current.clear() }, [tabs])
   const readApplication = React.useCallback(async (path, signal) => unwrap(await rpc.call('/api', 'world-vscode-source/open', {
@@ -1658,7 +1875,8 @@ export function VscodeWindow({ toolHistory, replaySearch,
     return { path, owner, read: readApplication, saving, attach: doc => attachApplication(path, doc),
       changed: () => pinDesignOwner(owner) }
   }
-  const gitScope = JSON.stringify([session?.id, rootPath, gitRoot, collectionMode])
+  const temporaryGit = Boolean(pbProject && enabledPB?.supportsProjectBaseline && !boundGit)
+  const gitScope = JSON.stringify([session?.id, rootPath, gitRoot, collectionMode, temporaryGit])
   const gitScopeRef = React.useRef(gitScope)
   gitScopeRef.current = gitScope
   // 每次换根都写进最近列表：不管来自对话框、插件位置、工程解析还是别的窗口命令。
@@ -1674,6 +1892,19 @@ export function VscodeWindow({ toolHistory, replaySearch,
   const displayName = collectionMode ? collection.name : baseName(rootPath)
   const treeRoot = collectionMode ? collectionKey : rootPath
   const active = tabs.find(tab => tab.id === activeId) || null
+  const indexReader = React.useMemo(() => createIndexReader(async (path, knownBlob, signal) =>
+    unwrap(await rpc.call('/api', 'world-vscode-git/index-base', {
+      sessionId: session?.id, root: gitRoot, path, knownBlob,
+    }, signal))), [rpc, session?.id, gitRoot])
+  // A status change asks the host to revalidate, but needn't evict decoded text.
+  const baseline=usePbBaseline({rpc,sessionId:session?.id,root:rootPath,project:pbProject,enabled:enabledPB?.supportsProjectBaseline,
+    bound:boundGit,visible:sideView==='git' && sidebarOpen && isActive && !minimized})
+  const readIndex = React.useMemo(() => temporaryGit || !git?.repo || !session?.id ? baseline.read : (file, signal) => {
+    const path = pb?.gitSourcePath?.(pbProject, file, gitRoot) || file
+    if (!withinFolder(path, gitRoot)) return null
+    return indexReader(path.slice(gitRoot.length).replace(/^\//u, ''), signal)
+  }, [git, session?.id, indexReader, gitRoot, pb, pbProject, temporaryGit, baseline.read])
+  const changes = useNativeChanges(readIndex, !splitMode && !active?.kind && active?.document && !codeView(active) ? active.path : null, active?.draft || '')
   const findAvailable = Boolean(active?.document && !active.kind)
   const scriptFind = active?.kind === 'srw-view' && active.view === 'script'
   const findMatches = React.useMemo(() => findAvailable && findTarget === activeId ? findTextOffsets(tabText(active), findQuery, findCase) : [],
@@ -1712,6 +1943,12 @@ export function VscodeWindow({ toolHistory, replaySearch,
   }, [visibleLayout, outerActive])
   const dirty = tabs.some(isDirty)
   const designOwner = active?.kind === 'srw-view' ? tabs.find(tab => tab.designKey === owners.get(active.id)) : null
+  // 标题栏要的是文件，不是设计器视图名：Layout/Properties 只是 w_dk.srw 的一个视图。
+  const titleTab = designOwner || active
+  const recentPath = designOwner?.path || (findAvailable || active?.kind === 'document' ? active.path : '')
+  React.useEffect(() => {
+    if (recentPath && workspaceRoots.some(root => withinFolder(recentPath, root))) rememberRecentFile(rootPath, recentPath)
+  }, [rootPath, workspaceRoots, recentPath])
   // Variables/Global is a view of the application's document, never a patch on the SRW/SRU.
   const saveOwner = (target, owner) => {
     if (target?.view !== 'variables' || !owner || /\.sra$/i.test(owner.path) || !['global', 'globalExternal'].includes(owner.srw.state.declare)) return owner || target
@@ -1746,6 +1983,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
     const alive = controllers.current
     return () => {
       mounted.current = false
+      pickerAbort.current?.abort()
       window.clearTimeout(noticeTimer.current)
       for (const controller of alive) controller.abort()
       alive.clear()
@@ -1870,6 +2108,17 @@ export function VscodeWindow({ toolHistory, replaySearch,
    * 打字和退格是「只动了一个字符」的特例，拿上一次的缓存挪一位即可，
    * 其余情况（跳转、粘贴、替换）仍老老实实重扫。
    */
+  // Opening a definition can mount a default member or line before the real target.
+  // Only the destination belongs between the origin and the next Back command.
+  const openingPosition = React.useRef(null)
+  const recordPosition = (place,jump) => {
+    if (openingPosition.current?.path === place.path) {
+      if (!jump) return
+      openingPosition.current = null
+    }
+    navigation.record(place,jump)
+  }
+  const sourceJump = React.useRef(false)
   const caretCache = React.useRef(null)
   const syncCaret = node => {
     if (!node) return
@@ -1916,6 +2165,8 @@ export function VscodeWindow({ toolHistory, replaySearch,
     setCaretColumn(current => current === column ? current : column)
     // 对话标签激活后就切走了，选区只在这里留一份；点「文件 / 选区」时再切片算行号。
     const tab = tabsRef.current.find(t => t.id === activeIdRef.current)
+    if (tab && node.dataset.sourceTab === tab.id && tab.document && !tab.kind && !tab.openAsDesign)
+      recordPosition({path:tab.path, root:tab.root, line:line+1, column}, sourceJump.current)
     if (tab && !tab.kind && tab.document) editorContext.current = {
       path: tab.path, line: line + 1, column: column + 1, value,
       start: node.selectionStart, end: node.selectionEnd, dirty: isDirty(tab),
@@ -1927,11 +2178,12 @@ export function VscodeWindow({ toolHistory, replaySearch,
     const reads = dirReads.current
     if (reads.has(dirPath)) return reads.get(dirPath).promise
     const controller = new AbortController()
-    const root = explorerRootFor(dirPath)
+    const prefix=otherKey(rootPath), other=dirPath.startsWith(prefix)
+    const root = other ? rootPath : explorerRootFor(dirPath)
     const update = fields => setTree(current => new Map(current).set(dirPath, { ...current.get(dirPath), ...fields }))
     update({ loading: true, error: '' })
-    const promise = Promise.resolve().then(() => rpc.call('/api', 'world-vscode-source/list', {
-      sessionId: session.id, path: dirPath, root,
+    const promise = Promise.resolve().then(() => rpc.call('/api', other?'world-vscode-roots/other-files':'world-vscode-source/list', {
+      sessionId: session.id, root, ...(other?{directory:dirPath.slice(prefix.length)}:{path:dirPath}),
     }, controller.signal)).then(unwrap).then(value => {
       if (controller.signal.aborted) return EMPTY_FILES
       const entries = value.entries.filter(item => item && typeof item.name === 'string')
@@ -1997,12 +2249,28 @@ export function VscodeWindow({ toolHistory, replaySearch,
 
   /** 重新读取当前展开的目录，保住展开状态。 */
   const refreshTree = async () => {
-    objectIndex.clear()
+    objectIndex?.clear(); callables?.clear()
     setTabMenu(current => current?.script ? null : current)
-    const open = [...expanded].filter(dir => dir !== collectionKey && !dir.includes("\0"))
-    setTree(current => new Map([...current].filter(([dir]) => expanded.has(dir) || dir === collectionKey)))
+    const prefix=otherKey(rootPath)
+    const visibleOther=dir=>{
+      const path=dir.slice(prefix.length)
+      return expanded.has(rootPath) && otherDirectoryKeys(rootPath,otherDirectory,path).every(id=>expanded.has(id))
+    }
+    const open = [...expanded].filter(dir => dir !== collectionKey && (!dir.includes("\0") || (dir.startsWith(prefix) && visibleOther(dir))))
+    const hiddenOther=[...expanded].filter(dir=>dir.startsWith(prefix) && !visibleOther(dir))
+    if(hiddenOther.length) setExpanded(now=>{const next=new Set(now);for(const dir of hiddenOther) next.delete(dir);return next})
+    setTree(current => new Map([...current].filter(([dir]) => (expanded.has(dir) && (!dir.startsWith(prefix) || visibleOther(dir))) || dir === collectionKey)))
     await Promise.all(open.map(dir => loadDir(dir)))
   }
+
+  // A package command may finish after a folder switch. Only refresh the still-active mount.
+  const packageView = React.useRef(null)
+  packageView.current = { root: rootPath, refreshTree }
+  const packagesChanged = React.useCallback(async root => {
+    if (!mounted.current || !sameFolder(packageView.current.root,root)) return
+    await scanRootsRef.current()
+    if (mounted.current && sameFolder(packageView.current.root,root)) await packageView.current.refreshTree()
+  }, [])
 
   const loadFile = (id, path, preserveDraft = false, signal, rootOverride) => {
     if (signal?.aborted) return Promise.resolve({ error: signal.reason })
@@ -2049,6 +2317,19 @@ export function VscodeWindow({ toolHistory, replaySearch,
       })
       .catch(cause => {
         if (mounted.current && !controller.signal.aborted) {
+          // Only the source reader's format verdict delegates to DSH, never an access or I/O error.
+          if (cause?.code === 'FS_NOT_TEXT') {
+            if (isDirty(tabsRef.current.find(tab => tab.id === id && tab.path === path))) {
+              const error = desktopError('文件已不是可编辑文本，已保留未保存的修改。', 'WORLD_DESKTOP_DIRTY')
+              setError(error.message)
+              return { error }
+            }
+            versionsRef.current.delete(path)
+            setTabs(list => list.map(tab => tab.id === id && tab.path === path && !isDirty(tab)
+              ? { ...tab, kind: 'document', openAsDesign: false, document: null, draft: '', edited: false,
+                version: undefined, stale: false, foldEditor: null, editHistory: null } : tab))
+            return { preview: true }
+          }
           setError(String(cause?.message || cause))
           setTabs(list => list.filter(tab => tab.id !== id || tab.document))
         }
@@ -2123,7 +2404,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
       }
       setActiveId(id)
       return { id, task: inFlight?.task || (existing && !existing.kind && !existing.document
-        ? loadFile(id, filePath, false, signal, existing.root || root) : Promise.resolve()) }
+        ? loadFile(id, filePath, false, signal, existing.root || root) : Promise.resolve(existing?.kind === 'document' ? { preview: true } : undefined)) }
     }
     // 设计组默认也是预览标签：打开新文件先让它让位；双击定住过的不动。
     if (!pin) {
@@ -2176,6 +2457,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
     const designPin = background || Boolean(snapshot.designPinned ?? snapshot.pinned)
     const preset = srwPreset(key, tab.path, text, makeGid, { model, readBase, readOnly: isLocked(tab), dirty: isDirty(tab), pinned: designPin, ...designLayout() })
     const srw = preset.parent.srw
+    srw.extension = pb
     // owner 本身必须 pinned（它不出现在标签栏，不能被预览替换）；设计组的预览状态记在 designPinned 上，
     // 切回源码再打开时沿用，不会被 owner 的 pinned 顶成「已定住」。
     setTabs(list => {
@@ -2227,30 +2509,72 @@ export function VscodeWindow({ toolHistory, replaySearch,
   }
   // Only the active request may promote its tab. Cancel an unfinished SRU scan if the user switches files.
   React.useLayoutEffect(() => {
+    if (!enabledPB && active?.openAsDesign) {
+      setTabs(current => current.map(tab => tab.id === active.id ? { ...tab, openAsDesign: false } : tab))
+      return
+    }
     if (!active?.openAsDesign || !active.document || saving || pending.current.has(active.path)) return
     const text = tabText(active)
-    if (/\.sru$/i.test(active.path)) {
-      const folder = dirName(normalizePath(active.path)), root = active.root || rootPath, sessionId = session.id
-      const readBase = async (name, signal) => unwrap(await rpc.call('/api', 'world-vscode-source/open', {
-        sessionId, root, path: joinPath(folder, `${name}.sru`),
-      }, signal)).source
-      return parsePainter(text, active.path, model => showDesign(active, text, model, readBase), readBase)
+    if (/\.sr[uwm]$/i.test(active.path)) {
+      const root = active.root || rootPath, sessionId = session.id, sourcePath = active.path
+      const read = async (path, signal) => {
+        const draft = tabsRef.current.find(t => t.document && (!t.kind || t.designKey) && sameFolder(t.path,path))
+        if (draft) return {path, source: draft.srw ? draft.srw.extension.designText(draft.srw) : largeHandles.current.get(draft.id)?.text() ?? tabText(draft)}
+        const doc = unwrap(await rpc.call('/api','world-vscode-source/open',{sessionId,root,path},signal))
+        return {path,source:doc.source}
+      }
+      const readBase = async (name,signal,ext='sru',from=sourcePath) => {
+        const filename = `${name}.${ext}`, sibling = joinPath(dirName(normalizePath(from)),filename)
+        // Local draft libraries compile standalone: a same-name installed object is not their ancestor/DataWindow.
+        if (withinFolder(sourcePath,joinPath(root,'.world-pbl-drafts'))) {
+          try {return await read(sibling,signal)} catch {signal.throwIfAborted();return null}
+        }
+        const inProject = pbProject && withinFolder(from,rootPath) && objectIndex
+        if (ext === 'srd' && inProject) {
+          const {matches} = await objectIndex.find(filename.toLowerCase())
+          signal.throwIfAborted()
+          // The project index returns objects in PB library search order.
+          if (matches.length) return read(joinPath(rootPath,matches[0]),signal)
+        }
+        try { const hit=await read(sibling,signal); if (typeof hit.source==='string') return hit } catch { signal.throwIfAborted() }
+        if (ext === 'srd' || (ext === 'sru' && !inProject)) {
+          if (inProject) return null
+          const result = unwrap(await rpc.call('/api','world-vscode-search/files',{sessionId,root,query:filename},signal))
+          const matches = result.files.filter(file => baseName(file.path).toLowerCase() === filename.toLowerCase())
+          const local = matches.filter(file => sameFolder(dirName(joinPath(root,file.path)),dirName(sibling)))
+          const target = local.length === 1 ? local[0] : matches.length === 1 && !result.truncated && !result.skipped && matches[0]
+          return target ? read(joinPath(root,target.path),signal) : null
+        }
+        if (!inProject) return null
+        const {matches} = await objectIndex.find(filename); signal.throwIfAborted()
+        const other = matches.map(p=>joinPath(rootPath,p)).find(p=>!sameFolder(p,sibling))
+        return other ? read(other,signal) : null
+      }
+      if (/\.sru$/i.test(sourcePath)) return parsePainter(text,sourcePath,model=>showDesign(active,text,model,readBase),readBase)
+      showDesign(active,text,null,readBase)
+      return
     }
     showDesign(active, text)
-  }, [active, saving, busyFile])
-  const restoreSource = owner => {
+  }, [active, saving, busyFile, enabledPB])
+  const restoreSource = (owner, focus = true, replacement) => {
     flushLayout()
     const { designKey, srw, kind, foldEditor, ...tab } = owner
-    const draft = designText(srw), edited = isDirty(owner), virtual = tab.document.large || virtualSource(tab.path, draft)
-    const normal = virtual ? { ...tab, document: largeDocument({ ...tab.document, source: draft, huge: draft.length > CM_EDIT_MAX }), draft: '', edited }
-      : { ...tab, draft, edited }
+    const draft = replacement ?? srw.extension.designText(srw), edited = replacement !== undefined || isDirty(owner), virtual = tab.document.large || virtualSource(tab.path, draft)
+    const normal = { ...tab, ...(virtual ? {document:largeDocument({...tab.document,source:draft,huge:draft.length>CM_EDIT_MAX}),draft:''} : {draft}),
+      edited,openAsDesign:replacement !== undefined }
     setTabs(list => list.filter(t => !t.id.startsWith(`${designKey}:`)).map(t => t.id === tab.id ? normal : t))
     setDeck(deck => {
       const parents = { ...deck.parents }; delete parents[designKey]
       return { root: replaceId(deck.root, designKey, tab.id), parents }
     })
-    setActiveId(tab.id)
+    if (focus) setActiveId(tab.id)
   }
+  React.useLayoutEffect(() => {
+    if (enabledPB || saving) return
+    for (const owner of tabs) {
+      if (owner.designKey) restoreSource(owner, owner.designKey === outerActive)
+    }
+  }, [enabledPB, saving, tabs])
   const designDirtyChanged = srw => setTabs(list => list.map(tab => tab.srw === srw ? { ...tab } : tab))
   const openDesignView = (parent, view) => {
     const id = `${parent.id}:${view}`
@@ -2276,7 +2600,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
    */
   const refreshDesign = React.useCallback(async (parent, expectVersion) => {
     const owner = tabsRef.current.find(t => t.designKey === parent.id)
-    if (!owner?.document || isDirty(owner)) return false
+    if (!owner?.document || savingRef.current || isDirty(owner)) return false
     let cancel = () => {}
     try {
       const value = unwrap(await rpc.call('/api', 'world-vscode-source/open', {
@@ -2288,7 +2612,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
         try { cancel = parsePainter(text, owner.path, resolve, parent.srw.readBase) } catch (error) { reject(error) }
       })
       // The design group and its hidden source tab must share the same snapshot after a reload.
-      if (!mounted.current || !tabsRef.current.some(t => t.srw === parent.srw && !isDirty(t))) return false
+      if (!mounted.current || savingRef.current || !tabsRef.current.some(t => t.srw === parent.srw && !isDirty(t))) return false
       const srw = { ...parent.srw, text, model, edits: createEdits() }
       versionsRef.current.set(owner.path, value.version)
       setTabs(list => list.map(tab => tab.srw === parent.srw
@@ -2323,7 +2647,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
    * 大文件和设计组按各自的方式处理。
    */
   React.useEffect(() => {
-    if (!session?.id || !isActive || minimized || collectionMode) return undefined
+    if (!session?.id || minimized || collectionMode) return undefined
     let stopped = false, timer = 0, running = false
     const known = versionsRef.current
     const markStale = id => setTabs(list => list.some(tab => tab.id === id && !tab.stale)
@@ -2334,7 +2658,8 @@ export function VscodeWindow({ toolHistory, replaySearch,
       let changed = false
       try {
         const groups = new Map()
-        for (const tab of tabsRef.current) {
+        // Ordinary background source tabs stay asleep; open painters still track disk.
+        for (const tab of isActive ? tabsRef.current : []) {
           if (!tab.document || tab.kind || tab.designKey) continue
           const root = tab.root || rootPath
           if (!groups.has(root)) groups.set(root, [])
@@ -2356,18 +2681,21 @@ export function VscodeWindow({ toolHistory, replaySearch,
               sessionId: session.id, root, paths: [...new Set(items.map(item => item.path))],
             }))
           } catch { return }   // 旧宿主没有 versions 接口：这一轮到此为止
+          if (stopped) return changed
           const found = new Map((value?.versions || []).map(row => [row.path, row.version]))
           for (const item of items) {
             const version = found.get(item.path)
             if (version === undefined) continue
-            const previous = known.has(item.path) ? known.get(item.path) : item.base
-            known.set(item.path, version)
+            // A painter's applied version is the one its model was parsed from, not the
+            // last version we polled. A concurrent write or failed open must be retried.
+            const previous = item.parent ? item.base : known.get(item.path) ?? item.base
+            if (!item.parent) known.set(item.path, version)
             if (previous === undefined || previous === version) continue
             changed = true
             if (item.parent) {
               const owner = tabsRef.current.find(tab => tab.designKey === item.parent.id)
               if (!owner) continue
-              if (isDirty(owner)) { markStale(owner.id); continue }
+              if (isDirty(owner)) { if (!owner.stale) markStale(owner.id); continue }
               await refreshDesign(item.parent, version)
               continue
             }
@@ -2394,11 +2722,16 @@ export function VscodeWindow({ toolHistory, replaySearch,
   }, [session?.id, isActive, minimized, collectionMode, rootPath, refreshDesign])
 
   // 桌面文件链接：窗口打开后自动把这个文件放进标签（同一窗口再次打开走 nonce 递增）。
+  const lastOpenRequest = React.useRef(null)
   React.useEffect(() => {
-    if (!openRequest?.path || !session?.id) return
+    if (!openRequest?.path || !session?.id || openRequest === lastOpenRequest.current) return
+    lastOpenRequest.current = openRequest
     const path = normalizePath(openRequest.path)
-    openFile(path, true)
-  }, [openRequest?.nonce])
+    const position = openRequest.position
+    if (!position) { openFile(path, true); return }
+    if (position.painter && !enabledPB) { setError('请启用 PowerBuilder 插件后再打开此脚本位置。'); return }
+    openPosition(path, openRequest.root, position.painter ? 'design' : 'source', { ...position, design: !!position.painter })
+  }, [openRequest, session?.id])
 
   /** 真正把标签摘掉（不确认）；批量关闭也走这里，保证一次只提交一次 tabs。 */
   const dropTab = id => {
@@ -2441,7 +2774,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
   }
 
   /** 关闭一批标签：有未保存的逐个确认，中途取消就停在已确认的那些。 */
-  const closeTabs = async ids => {
+  const closeTabs = async (ids, nextActive) => {
     flushLayout()
     const targets = []
     const closing = new Set(ids.flatMap(id => parents[id] ? memberIds(parents[id].layout) : [id]))
@@ -2474,7 +2807,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
     setTabs(remaining)
     if (targets.includes(activeIdRef.current)) {
       const index = list.findIndex(item => item.id === activeIdRef.current)
-      setActiveId(afterClose(remaining, index))
+      setActiveId(remaining.some(tab => tab.id === nextActive) ? nextActive : afterClose(remaining, index))
     }
     for (const [path, entry] of pending.current) {
       if (targets.includes(entry.id)) { entry.controller.abort(); pending.current.delete(path) }
@@ -2513,9 +2846,25 @@ export function VscodeWindow({ toolHistory, replaySearch,
     setSaving(true)
     setError('')
     try {
-      const value = unwrap(await rpc.call('/api', 'world-vscode-source/save', {
-        sessionId: session.id, root: tab.root || rootPath, path: tab.path, version, source, ...(srw ? { spans: designChanges(srw.edits) } : {}),
-      }))
+      const root = tab.root || rootPath, projectDir = pbProject?.pbtPath && parentFolder(pbProject.pbtPath)
+      const projectSave = projectDir && (sameFolder(root, rootPath) || sameFolder(root, projectDir)) && withinFolder(tab.path, root)
+      const payload = {root, path: tab.path, version, source, ...(srw ? {spans: designChanges(srw.edits)} : {}),
+        ...(projectSave ? {pbProjectSave: true} : {})}
+      const save = async sessionId => unwrap(await rpc.call('/api', 'world-vscode-source/save', {...payload, sessionId}))
+      let value
+      try { value = await save(session.id) }
+      catch (denial) {
+        // Only the pre-write workspace boundary is recoverable. Never resubmit a failed
+        // compile, stale write, read-only denial or a request whose outcome is unknown.
+        if (denial.code !== 'WORLD_PB_SAVE_OUTSIDE_WORKSPACE' || !projectSave || !sessions?.create || !onBindProjectSession) throw denial
+        if (!await worldConfirm({title:'使用 PB 工程会话保存？', confirmLabel:'切换并保存',
+          message:`当前会话不能写入这个工程。将此编辑器切换到以 ${nativePath(projectDir)} 为工作目录的会话，再保存 ${baseName(tab.path)}。原会话的权限不变。`})) return
+        if (!mounted.current || !tabsRef.current.some(t => t.id === tab.id && t.path === tab.path)) return
+        const existing = sessionsForFolder(sessions.list?.getSnapshot?.(), projectDir)[0]
+        const id = existing?.id || await sessions.create({cwd: projectDir})
+        if (!id || !onBindProjectSession({id, cwd: projectDir})) return
+        value = await save(id)
+      }
       if (srw) {
         if (tabsRef.current.some(t => t.srw === srw)) {
           acknowledgeEdits(srw.edits, sent)
@@ -2611,7 +2960,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
   const openFind = replace => {
     if (scriptFind) {
       const strip = shellRef.current?.querySelector(`[data-world-active="${CSS.escape(activeId)}"]`)
-      return !replace && findInScript(strip?.parentElement)
+      return !replace && findInScript?.(strip?.parentElement)
     }
     if (!findAvailable) return false
     const tab = tabsRef.current.find(item => item.id === activeIdRef.current)
@@ -2689,12 +3038,11 @@ export function VscodeWindow({ toolHistory, replaySearch,
   }
   const showViewRef = React.useRef(showView)
   showViewRef.current = showView
-  const pbJob = usePbJob({ rpc, project: pbProject, sessionId: session?.id, dirty, show: () => showView('run') })
-  const runPbRef = React.useRef(null)
-  runPbRef.current = pbProject ? () => pbJob.start('run') : null
+  const [runPanelNode, setRunPanelNode] = React.useState(null)
+  const runPbRef = React.useRef(null), compilePbdRef = React.useRef(null)
 
   /** 目录选择器：进入子目录、回上一级，然后在当前窗口或新窗口打开。 */
-  const browseTo = path => {
+  const browseTo = (path, forProject = picker?.forProject) => {
     if (!session?.id) {
       setPicker(current => current ? { ...current, busy: false, error: '还没有可用的会话。' } : current)
       return
@@ -2702,9 +3050,9 @@ export function VscodeWindow({ toolHistory, replaySearch,
     pickerAbort.current?.abort()
     const controller = new AbortController()
     pickerAbort.current = controller
-    setPicker(current => current ? { ...current, path, busy: true, error: '' } : current)
+    setPicker(current => current ? { ...current, path, busy: true, error: '', browseError: '' } : current)
     setPickerDraft(path)
-    const folder = !picker?.forGit && /\.zip$/i.test(path) ? resolveProject(rpc, path, session.id) : path
+    const folder = !forProject && !picker?.forGit && /\.zip$/i.test(path) ? resolveProject(rpc, path, session.id) : path
     return Promise.resolve(folder).then(dir => rpc.call('/api', 'world-vscode-source/list', {
       sessionId: session.id, path: dir, root: rootPath,
     }, controller.signal)).then(unwrap).then(value => {
@@ -2714,7 +3062,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
         ...current,
         path: nextPath,
         parent: normalizePath(value.parent),
-        folders: (value.entries || []).filter(item => item.type === 'directory'),
+        entries: (value.entries || []).filter(item => item.type === 'directory' || (forProject && item.type === 'file' && isPbProject(item.name))),
         busy: false, error: '', truncated: Boolean(value.truncated),
       } : current)
       setPickerDraft(nextPath)
@@ -2724,6 +3072,9 @@ export function VscodeWindow({ toolHistory, replaySearch,
     })
   }
 
+  const setDirectoryFlow = (open, message = '') => setPicker(current => current && {
+    ...current, directoryFlow: open, browseError: message,
+  })
   /** 系统「选择文件夹」对话框：桌面宿主提供原生 picker，网页端没有就如实报错。 */
   const browseNative = async () => {
     const pickerApi = getDirectoryPicker?.()
@@ -2742,12 +3093,12 @@ export function VscodeWindow({ toolHistory, replaySearch,
   }
 
   /** 文件树右键菜单：定位到系统资源管理器 / 复制两种路径。 */
-  const openFileMenu = (event, path) => {
+  const openFileMenu = (event, path, directory = false) => {
     event.preventDefault()
     event.stopPropagation()
     const width = 200, height = 200
     setFileMenu({
-      path,
+      path, directory,
       x: Math.min(Math.max(8, event.clientX), Math.max(8, (window.innerWidth || 0) - width)),
       y: Math.min(Math.max(8, event.clientY), Math.max(8, (window.innerHeight || 0) - height)),
     })
@@ -2760,34 +3111,62 @@ export function VscodeWindow({ toolHistory, replaySearch,
     setFileMenu(null)
     const menu = {
       id, ...extra,
-      x: Math.min(Math.max(8, event.clientX), Math.max(8, (window.innerWidth || 0) - width)),
-      y: Math.min(Math.max(8, event.clientY), Math.max(8, (window.innerHeight || 0) - height)),
+      x: extra?.script || extra?.relatedFile ? event.clientX : Math.min(Math.max(8, event.clientX), Math.max(8, (window.innerWidth || 0) - width)),
+      y: extra?.script || extra?.relatedFile ? event.clientY : Math.min(Math.max(8, event.clientY), Math.max(8, (window.innerHeight || 0) - height)),
     }
     setTabMenu(menu)
     return menu
   }
 
-  const memberLinks = async (script, parent, signal) => {
-    const binding = await script.resolve(signal)
-    signal.throwIfAborted()
-    if (binding?.type) {
-      const {matches, objectNote} = await objectIndex.find(binding.type)
-      const targets = matches.filter(path => /\.sr[uwams]$/i.test(path))
-      if (targets.length || !binding.local) return {matches:targets, scope:binding.type,
-        objectNote:objectNote || (!targets.length && `工程中未找到对象 ${binding.type}。`)}
+  const previewCall = (from, binding, member, signal) => pb.previewCall(from, binding, member, signal, {
+    pbProject, collectionMode, rootPath, withinFolder, normalizePath, tabs: tabsRef.current, sameFolder,
+    largeHandles: largeHandles.current, versions: versionsRef.current, callables, tabText, readApplication, objectIndex, joinPath, dirName,
+  })
+
+  const relatedFileMenu = async (event, parent, filename, label) => {
+    const root = explorerRootFor(parent.srw.path)
+    const lookup = new AbortController()
+    const menu = openTabMenu(event, parent.id, { relatedFile: {filename, label, root}, objectIndex, lookup, objectNote: '正在查找 ' + filename + '…' })
+    const query = filename.toLowerCase()
+    try {
+      let paths, note
+      if (pbProject && sameFolder(root, rootPath)) {
+        const result = await objectIndex.find(query)
+        paths = result.matches
+        note = result.objectNote
+      } else {
+        const result = unwrap(await rpc.call('/api', 'world-vscode-search/files', { sessionId: session.id, root, query: filename }, lookup.signal))
+        paths = result.files.map(file => file.path)
+        if (result.truncated || result.skipped) note = '部分目录未检索。'
+      }
+      const matches = paths.filter(path => baseName(path).toLowerCase() === query)
+      if (!lookup.signal.aborted) setTabMenu(current => current === menu ? { ...menu, matches,
+        objectNote: [!matches.length && '未找到 ' + filename, note].filter(Boolean).join('。') } : current)
+    } catch (error) {
+      if (!lookup.signal.aborted) setTabMenu(current => current === menu ? { ...menu, objectNote: '查找失败：' + error.message } : current)
     }
-    return binding?.local ? {matches:[relativeToRoot(parent.srw.path)], scope:binding.local, objectNote:''}
-      : {matches:[], objectNote:'未能从当前脚本的声明确定对象类型。'}
   }
 
+  const copyMemberDefinition = async definition => {
+    if (await writeClipboard(definition)) flashNotice('已复制定义')
+    else setError('复制定义失败：当前环境不允许访问剪贴板。')
+  }
+  const onMemberCopyKey = event => {
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase()!=='c') return
+    const definition=event.target.closest?.('[data-pb-member-definition]')?.dataset.pbMemberDefinition
+    if (!definition || window.getSelection()?.isCollapsed===false) return
+    event.preventDefault(); event.stopPropagation(); void copyMemberDefinition(definition)
+  }
   const openDesignMenu = (event, parent) => {
     if (event.defaultPrevented) return
-    const script = pbProject && !collectionMode && withinFolder(normalizePath(parent.srw.path), rootPath) && scriptContext(event)
-    if (script) {
+    const definition=event.target.closest?.('[data-pb-member-definition]')?.dataset.pbMemberDefinition
+    if (definition) { openTabMenu(event,parent.id,{definition}); return }
+    const script = scriptContext(event)
+    if (script && pbProject && !collectionMode && withinFolder(normalizePath(parent.srw.path), rootPath)) {
       const lookup = script.resolve ? new AbortController() : null
-      const found = lookup ? memberLinks(script, parent, lookup.signal) : objectIndex.find(script.word.toLowerCase())
+      const found = lookup ? pb.memberLinks(script, parent, lookup.signal, objectIndex, relativeToRoot) : objectIndex.find(script.word.toLowerCase())
       const loading = found instanceof Promise
-      if (loading || found.matches.length || found.objectNote) {
+      if (loading || found.matches.length || found.objectNote || script.ownActions?.length) {
         const menu = openTabMenu(event, parent.id, { script, objectIndex, lookup,
           ...(loading ? { objectNote: '正在查找工程对象…' } : found) })
         // A slow first lookup must never reopen a dismissed menu or replace a newer word.
@@ -2798,6 +3177,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
         return
       }
     }
+    if (script?.ownActions?.length) { openTabMenu(event, parent.id, {script}); return }
     if (!event.target.closest('textarea,input,select,pre,[contenteditable=true]')) openTabMenu(event, parent.id)
   }
 
@@ -2947,6 +3327,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
   React.useLayoutEffect(() => {
     const menu = tabMenuRef.current
     if (!menu || !tabMenu) return
+    if (tabMenu.script || tabMenu.relatedFile) return fitScriptMenu(menu,shellRef.current,tabMenu)
     menu.style.maxHeight = 'calc(100dvh - 16px)'; menu.style.overflowY = 'auto'
     const { height } = menu.getBoundingClientRect()
     menu.style.top = `${Math.max(8, Math.min(tabMenu.y, window.innerHeight - height - 8))}px`
@@ -2982,42 +3363,58 @@ export function VscodeWindow({ toolHistory, replaySearch,
     ? path.slice(root.length).replace(/^\//, '') : path
   const relativeToRoot = path => relativeToFolder(path, rootPath)
 
-  const revealInExplorer = async path => {
+  const projectPblMenu = !collectionMode && fileMenu?.directory && pbProject?.kind === 'pbt' &&
+    sameFolder(dirName(fileMenu.path),pbProject.root) && /\.pbl$/i.test(fileMenu.path) && pbLibraries.has(baseName(fileMenu.path).toLowerCase())
+  const localFiles = fileMenu && fileActionPlatform()
+  const fileAction = async (action, path) => {
     setFileMenu(null)
-    if (!session?.id) { setError('先打开一个会话再显示文件。'); return }
     setError('')
     try {
-      await unwrap(await rpc.call('/api', 'world-vscode-source/reveal', {
-        sessionId: session.id, root: explorerRootFor(path), path,
-      }))
-      flashNotice('已在资源管理器中显示')
-    } catch (cause) {
-      setError(String(cause?.message || cause))
-    }
+      if (!session?.id) throw Error('请先打开一个会话。')
+      const payload = {sessionId: session.id, root: explorerRootFor(path), path}
+      if (action === 'download') {
+        downloadFile(unwrap(await rpc.call('/api', 'world-vscode-source/download-file', payload)))
+        flashNotice('已请求下载文件（未写入剪贴板）。')
+      } else {
+        if (!fileActionPlatform()) throw Error('此操作仅限本机 DSH 桌面。')
+        const ticket = unwrap(await rpc.call('/api', 'world-vscode-source/prepare-file-action', {...payload, action}))
+        flashNotice(await redeemFileAction(ticket))
+      }
+    } catch (cause) { setError(String(cause?.message || cause)) }
   }
 
-  const copyFilePath = async (path, relative) => {
+  const copyFilePath = async (path, relative, root = explorerRootFor(path)) => {
     setFileMenu(null)
-    const copied = await writeClipboard(relative && !collectionMode ? relativeToFolder(path, explorerRootFor(path)) : nativePath(path))
-    if (copied) flashNotice(relative && !collectionMode ? '已复制相对路径' : '已复制绝对路径')
+    const copied = await writeClipboard(relative ? relativeToFolder(path, root) : nativePath(path))
+    if (copied) flashNotice(relative ? '已复制相对路径' : '已复制绝对路径')
     else setError('复制失败：当前环境不允许访问剪贴板。')
   }
 
   const openPicker = (purpose = 'workspace') => {
     const forGit = purpose === 'git'
-    setQuickOpen(false)
+    setQuickOpen(null)
     setPhoneMenuOpen(false)
     // 别的窗口可能刚开过文件夹：每次打开对话框都重新读一次共享列表；
     // 存储被禁时 readFolders() 返回 null，别把内存里的记录擦掉
     const stored = readFolders()
     if (stored?.length) setRecentFolders(stored)
     const start = (forGit && gitRoot) || rootPath || normalizePath(session?.cwd || '')
-    setPicker({ forGit, adding: purpose === 'add', path: start, parent: '', folders: [], busy: true, error: '', truncated: false })
+    const forProject = purpose === 'project'
+    setPicker({ forGit, forProject, adding: purpose === 'add', path: start, parent: '', entries: [], busy: true, error: '', truncated: false })
     setPickerDraft(start)
-    void browseTo(start)
+    void browseTo(start, forProject)
     // 列表可能刚在别处装好/授权，打开对话框时顺手重扫一次
-    if (!forGit) void scanRootsRef.current?.()
+    if (!forGit && !forProject) void scanRootsRef.current?.()
   }
+  const pickingProject = Boolean(picker?.forProject && enabledPB)
+  React.useEffect(() => {
+    if (!pickingProject || !enabledPB) return
+    const controller = new AbortController()
+    void registrationProviders(rpc, controller.signal).then(providers => {
+      if (!controller.signal.aborted) setPicker(current => current?.forProject ? { ...current, providers } : current)
+    })
+    return () => controller.abort()
+  }, [pickingProject, rpc, enabledPB])
   const openPickerRef = React.useRef(openPicker)
   openPickerRef.current = openPicker
 
@@ -3046,6 +3443,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
     setActiveId('')
     setReveal(null)
     changeSearchText('')
+    setSearchExclude('')
     setReplaceText('')
     setReplaceOpen(false)
     setReplacing(false)
@@ -3060,11 +3458,14 @@ export function VscodeWindow({ toolHistory, replaySearch,
   const openQuick = () => {
     if (collectionMode) return
     if (!rootPath) { openPicker(); return }
-    closePicker(); setPhoneMenuOpen(false); setQuickOpen(true)
+    const files = readRecentFiles(rootPath).filter(path => workspaceRoots.some(root => withinFolder(path, root)))
+      .map(target => ({ path: relativeToRoot(target), target }))
+    const pane = designOwner && shellRef.current?.querySelector(`[data-world-active="${CSS.escape(activeId)}"]`)?.parentElement
+    closePicker(); setPhoneMenuOpen(false); setQuickOpen({ files, localEditor: pane && pb?.lineJumpTarget?.(pane) })
   }
   const openQuickRef = React.useRef(openQuick)
   openQuickRef.current = openQuick
-  React.useEffect(() => { setQuickOpen(false) }, [rootPath, session?.id, minimized])
+  React.useEffect(() => { setQuickOpen(null); setImportLibrary(null) }, [rootPath, session?.id, minimized, enabledPB])
   React.useEffect(() => {
     if (!isActive || minimized || collectionMode) return undefined
     return reserveQuickOpen(getShortcuts?.())
@@ -3076,7 +3477,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
 
   const setGitFolder = path => {
     bindingCache.current.set(bindingKey, path)
-    try { if (path) localStorage.setItem(bindingKey, path); else localStorage.removeItem(bindingKey) } catch {}
+    try { if (path || autoGit) localStorage.setItem(bindingKey, path); else localStorage.removeItem(bindingKey) } catch {}
     setGit(null); setGitMsg(null); commitDraft.set(''); setFileMenu(null); bumpBinding()
   }
   const applyFolder = async destination => {
@@ -3111,7 +3512,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
       if (!mounted.current || signal?.aborted || seq !== scanSequence.current) return
       setPluginRoots(value && typeof value === 'object' ? value : null)
       // Resolve only the active target, not every project in the picker.
-      const project = value?.currentProject
+      const project = enabledPB && value?.currentProject
       if (project) {
         try {
           const app = unwrap(await rpc.call('/api', `${project.plugin}-project/application`, { root: project.root }, signal))
@@ -3123,7 +3524,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
       // 旧宿主没有这个服务，或者 IMA 没授权：这一栏不出现就好，不在侧栏里报警
       if (mounted.current && !signal?.aborted && seq === scanSequence.current) setPluginRoots(null)
     }
-  }, [rpc, session?.id, rootPath])
+  }, [rpc, session?.id, rootPath, enabledPB])
   const scanRootsRef = React.useRef(scanPluginRoots)
   scanRootsRef.current = scanPluginRoots
 
@@ -3137,17 +3538,18 @@ export function VscodeWindow({ toolHistory, replaySearch,
    * 树里的 `.pbt` / `.exe`：先交给 PB 插件解析成工程工作区，再切过去。
    * pbnpm-pbd 认 PBT 和 EXE，pbnpm 只认 PBT——按顺序问，谁先成功就用谁的结果。
    */
-  const openProject = async path => {
+  const openProject = async (path, registration) => {
     if (projectRequest.current) return
     projectRequest.current = true
     setOpeningProject(path)
     setError('')
     setNotice('')
     try {
-      const root = await resolveProject(rpc, path, session?.id)
+      const root = registration ? await requestProject(rpc, path, session?.id, registration) : await resolveProject(rpc, path, session?.id)
       if (!mounted.current) return
       if (!/\.zip$/i.test(path)) void scanRootsRef.current?.()
-      await switchRootRef.current?.(root)
+      if (registration) flashNotice(`已登记 ${baseName(path)}`)
+      else await switchRootRef.current?.(root)
     } catch (cause) { if (mounted.current) setError(cause.message) }
     finally { projectRequest.current = false; if (mounted.current) setOpeningProject('') }
   }
@@ -3179,14 +3581,16 @@ export function VscodeWindow({ toolHistory, replaySearch,
     onActivate?.(event)
     if (event.target?.closest?.('input, textarea, [contenteditable]')) return
     const shell = shellRef.current
-    if (!shell || shell.contains(window.document.activeElement)) return
+    // A native chat menu is portaled to body: its pointerdown still bubbles here
+    // through React. Focusing the shell would blur and dismiss it before click.
+    if (!shell?.contains(event.target) || shell.contains(window.document.activeElement)) return
     const target = currentInput() || shell
     target.focus({ preventScroll: true })
   }
 
   /** 最小化时把「打开文件夹」收起来：否则它跟着窗口一起消失，键盘却还被它的模态接管着。 */
   React.useEffect(() => {
-    if (minimized) { closePicker(); setErrorDetails(null) }
+    if (minimized) { closePicker(); setErrorDetails(null); setGutterDetails(null) }
     // closePicker 每次渲染都是新函数，但这里只关心「是不是刚被最小化」
   }, [minimized]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -3203,9 +3607,9 @@ export function VscodeWindow({ toolHistory, replaySearch,
 
   /** 对话框是模态的：Tab 在卡片里循环、Escape 关闭，其余快捷键一律让路。 */
   React.useEffect(() => {
-    if (!picker) return undefined
+    if (!picker || picker.directoryFlow) return undefined
     const onKeyDown = event => {
-      if (event.target?.closest?.('[data-world-error-details]')) return
+      if (event.target?.closest?.('[data-world-error-details], .world-pb-version-menu')) return
       const card = pickerCardRef.current
       if (event.key === 'Escape') {
         event.preventDefault()
@@ -3214,7 +3618,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
         return
       }
       if (event.key !== 'Tab' || !card) return
-      const focusables = [...card.querySelectorAll('button:not(:disabled), input:not(:disabled)')]
+      const focusables = [...card.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled)')]
         .filter(node => node.offsetParent !== null)
       if (!focusables.length) return
       const first = focusables[0]
@@ -3230,6 +3634,12 @@ export function VscodeWindow({ toolHistory, replaySearch,
 
   React.useEffect(() => {
     const onKeyDown = event => {
+      if (event.altKey && !event.ctrlKey && !event.shiftKey && !event.metaKey && ['ArrowLeft','ArrowRight'].includes(event.key)) {
+        if (pickerOpenRef.current || !ownsKey(event) || document.querySelector('[aria-modal="true"]')) return
+        event.preventDefault(); event.stopPropagation()
+        void navigateRef.current(event.key === 'ArrowLeft' ? -1 : 1)
+        return
+      }
       if (event.key === 'F5' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
         if (!runPbRef.current || !activeRef.current || pickerOpenRef.current || !ownsKey(event) || document.querySelector('[aria-modal="true"]')) return
         event.preventDefault(); event.stopPropagation()
@@ -3316,7 +3726,8 @@ export function VscodeWindow({ toolHistory, replaySearch,
     gitOpRef.current = 'status'
     setGitOp('status')
     try {
-      const value = await callGit('status')
+      const value = temporaryGit ? {repo:false,files:[]} : await callGit('status')
+      if (temporaryGit) void baseline.refresh()
       if (!mounted.current || gitScopeRef.current !== gitScope) return
       setGit(value)
       await refreshOpenGitDiffs(value)
@@ -3391,6 +3802,18 @@ export function VscodeWindow({ toolHistory, replaySearch,
    * 这里统一按 rootPath 归一，避免同一个文件被打开成两个标签。
    */
   const revealDir = async filePath => {
+    if (otherDirectory) {
+      const base=withinFolder(filePath,rootPath)?rootPath:withinFolder(filePath,otherDirectory)?otherDirectory:''
+      const parts=base && filePath.slice(base.length).split('/').filter(Boolean)
+      if (parts?.length && (base!==rootPath || !pbLibraries.has(parts[0].toLowerCase()))) {
+        for (const id of otherDirectoryKeys(rootPath,otherDirectory,parentFolder(filePath))) {
+          if (!treeRef.current.get(id)?.entries) await loadDir(id)
+          if (!mounted.current) return
+          setExpanded(now=>new Set([...now,rootPath,id]))
+        }
+        return
+      }
+    }
     const relative = filePath.startsWith(`${rootPath}/`) ? filePath.slice(rootPath.length + 1) : filePath
     const segments = relative.split('/')
     let prefix = rootPath
@@ -3401,7 +3824,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
       setExpanded(current => current.has(prefix) ? current : new Set(current).add(prefix))
     }
     if (libraryPath(prefix) || (segments.length === 2 && pbLibraries.has(segments[0].toLowerCase()))) {
-      const id = groupKey(prefix, groupOf(segments.at(-1)))
+      const id = groupKey(prefix, groupOf(segments.at(-1), prefix))
       setExpanded(current => new Set(current).add(id))
     }
   }
@@ -3433,7 +3856,8 @@ export function VscodeWindow({ toolHistory, replaySearch,
     setTabs(list => list.map(tab => tab.id === id ? { ...tab, ...details, loading: true, error: '' } : tab))
     const seq = (diffSeq.current.get(id) || 0) + 1
     diffSeq.current.set(id, seq)
-    return Promise.resolve(callGit(details.commit ? 'commit-diff' : 'diff', {
+    const draft=details.baseline && tabsRef.current.find(t=>sameFolder(t.path,joinPath(rootPath,details.path)) && isDirty(t))
+    return Promise.resolve(details.baseline ? baseline.diff(details.path,draft ? draftSnapshot(draft).read() : undefined) : callGit(details.commit ? 'commit-diff' : 'diff', {
       paths: gitFilePaths(details, details.staged || details.commit),
       staged: details.staged, untracked: details.untracked, ...(details.commit ? { commit: details.commit } : {}),
     })).then(value => {
@@ -3448,14 +3872,24 @@ export function VscodeWindow({ toolHistory, replaySearch,
   }
   const refreshOpenGitDiffs = status => Promise.all(tabsRef.current.filter(tab => tab.kind === 'diff' && !tab.commit && tab.root === gitRoot)
     .map(tab => {
+      if (tab.baseline && tab.baseline !== baseline.id) return
       const file = status?.files?.find(file => file.path === tab.path)
       return loadGitDiff(tab.id, { ...tab, untracked: !tab.staged && Boolean(file?.untracked), from: tab.staged ? file?.from || '' : '', open: file?.open || tab.open })
     }))
+  // Diff tabs follow the active temporary baseline, just like the source/Script gutters.
+  React.useEffect(()=>{
+    if(!baseline.id)return
+    setGutterDetails(null)
+    for(const tab of tabsRef.current) {
+      if(tab.kind==='diff' && tab.root===gitRoot && tab.baseline && tab.baseline!==baseline.id)
+        void loadGitDiff(tab.id,{...tab,baseline:baseline.id})
+    }
+  },[baseline.id,gitRoot])
   const openGitDiff = (file, staged, commit) => {
     if (phone) setDrawerOpen(false)
     const id = `diff:${commit ? `commit:${commit}` : staged ? 'index' : 'work'}:${gitRoot}:${file.path}`
     const untracked = !staged && Boolean(file.untracked)
-    const details = { path: file.path, from: staged || commit ? file.from || '' : '', open: file.open || '', root: gitRoot, staged, untracked, commit }
+    const details = { baseline:file.baseline, path: file.path, from: staged || commit ? file.from || '' : '', open: file.open || '', root: gitRoot, staged, untracked, commit }
     setTabs(current => current.some(tab => tab.id === id)
       ? current.map(tab => tab.id === id ? { ...tab, loading: true, error: '' } : tab)
       : [...current, {
@@ -3549,17 +3983,24 @@ export function VscodeWindow({ toolHistory, replaySearch,
    * 侧栏搜索：输入停顿后才发请求，每次新输入都取消上一次，结果永远不会乱序覆盖。
    * 空关键词不发请求，只把面板清干净。
    */
-  const changeSearchText = text => {
+  const invalidateSearch = () => {
     // Invalidate before the debounce starts, even if the transport delivers a late reply.
     searchSeq.current++
     searchAbort.current?.abort()
-    setSearchText(text)
     setSearchResult(null)
     setSearchError('')
     setSearchNotice('')
     setSearchBusy(false)
   }
+  const changeSearchText = text => { invalidateSearch(); setSearchText(text) }
+  const draftSnapshot = tab => {
+    if (tab.designKey) { const painter=tab.srw
+      return {stamp:painter, revision:painter.edits.revision, read:()=>painter.extension.designText(painter)} }
+    const viewer=largeHandles.current.get(tab.id), doc=viewer?.doc() || tabText(tab)
+    return {stamp:doc, read:()=>typeof doc === 'string' ? doc : doc.toString()}
+  }
   const performSearch = (text, flags) => {
+    window.clearTimeout(searchTimer.current)
     const query = text.trim()
     searchAbort.current?.abort()
     if (!query || !session?.id) {
@@ -3574,12 +4015,23 @@ export function VscodeWindow({ toolHistory, replaySearch,
     const seq = ++searchSeq.current
     setSearchBusy(true)
     setSearchError('')
-    Promise.resolve(rpc.call('/api', 'world-vscode-search/find', {
-      sessionId: session.id, root: rootPath, query, regex: flags.regex, caseSensitive: flags.caseSensitive,
-    }, controller.signal)).then(unwrap).then(value => {
+    const options={query,regex:flags.regex,caseSensitive:flags.caseSensitive}
+    const excludes=parseGlobList(searchExclude), dirty=[]
+    for (const tab of tabsRef.current) {
+      if (!isDirty(tab)) continue
+      const root=workspaceRootFor(tab.path); if (!root) continue
+      const path=relativeToFolder(tab.path,root)
+      if (searchablePath(path,excludes)) dirty.push({root,path,target:tab.path,tabId:tab.id,...draftSnapshot(tab)})
+    }
+    const key=path=>/^(?:[a-z]:|\/\/)/i.test(path) ? path.toLowerCase() : path
+    const hidden=new Set(dirty.map(f=>key(f.target)))
+    Promise.all([rpc.call('/api','world-vscode-search/find',{
+      sessionId:session.id,root:rootPath,...options,exclude:searchExclude,folders:extraRoots,draftPaths:dirty.map(f=>f.target),
+    },controller.signal).then(unwrap), searchDrafts(dirty,options,controller.signal)]).then(([disk,drafts])=>{
       if (!mounted.current || seq !== searchSeq.current) return
-      setSearchResult(value)
-      setSearchOpen(new Set((value?.files || []).slice(0, 6).map(file => file.path)))
+      const result=mergeSearchResults(disk,drafts,path=>hidden.has(key(path)),rootPath,joinPath)
+      setSearchResult(result)
+      setSearchOpen(new Set(result.files.slice(0,6).map(f=>f.target)))
     }).catch(cause => {
       if (!mounted.current || seq !== searchSeq.current || controller.signal.aborted) return
       setSearchResult(null)
@@ -3587,6 +4039,19 @@ export function VscodeWindow({ toolHistory, replaySearch,
     }).finally(() => {
       if (mounted.current && seq === searchSeq.current) setSearchBusy(false)
     })
+  }
+  const searchPageRef = React.useRef(null)
+  searchPageRef.current = async (file,offset,limit,localSignal) => {
+    const signal=AbortSignal.any([localSignal,searchAbort.current.signal])
+    const options={query:searchText.trim(),...searchFlags}
+    const tab=tabsRef.current.find(t=>sameFolder(t.path,file.target) && (!t.kind || t.designKey))
+    if (file.draft || tab && isDirty(tab)) {
+      const snap=tab && draftSnapshot(tab)
+      if (!file.draft || !snap || snap.stamp!==file.stamp || snap.revision!==file.revision) throw Error('草稿已变化，请重新搜索。')
+      return withDraftWorker(signal,request=>request({options,text:snap.read(),limit,offset}))
+    }
+    return unwrap(await rpc.call('/api','world-vscode-search/page',{sessionId:session.id,root:file.root,path:file.path,
+      ...options,exclude:searchExclude,offset,limit},signal))
   }
   const searchRef = React.useRef(null)
   searchRef.current = () => performSearch(searchText, searchFlags)
@@ -3603,41 +4068,71 @@ export function VscodeWindow({ toolHistory, replaySearch,
       setSearchError('搜索结果还没更新，稍等一下再替换。')
       return
     }
-    const targets = all ? (searchResult?.files || []).map(file => file.path) : (paths || [])
+    const targets = all ? (searchResult?.files || []) : (paths || [])
     if (!targets.length) { setSearchError('没有可替换的文件。'); return }
     const dirtyPaths = tabsRef.current.filter(isDirty).map(tab => tab.path)
-    const dirtyRels = new Set(dirtyPaths.map(relativeToRoot).filter(Boolean))
-    const replaceable = targets.filter(path => !dirtyRels.has(path))
+    const replaceable = targets.filter(file => file.draft || !dirtyPaths.some(path=>sameFolder(path,file.target)))
     if (!replaceable.length) {
-      setSearchError(all ? '列表里的文件都有未保存的修改，先保存再替换。' : `「${targets[0]}」还有未保存的修改，先保存再替换。`)
+      setSearchError(all ? '列表里的文件都有未保存的修改，先保存再替换。' : `「${targets[0].path}」还有未保存的修改，先保存再替换。`)
       return
     }
-    if (!all && dirtyRels.has(targets[0])) {
-      setSearchError(`「${targets[0]}」还有未保存的修改，先保存再替换。`)
-      return
-    }
+    const count = replaceable.reduce((n,f) => n + (f.count ?? f.matches.length),0)
+    const resultSeq = searchSeq.current
     if (all && !await worldConfirm({
       title: '全部替换',
-      message: `在 ${replaceable.length} 个文件里把「${query}」替换为「${replaceText || '空'}」，共 ${searchResult?.total || 0} 处。这个操作不能撤销。`
+      message: `在 ${replaceable.length} 个文件里把「${query}」替换为「${replaceText || '空'}」，共 ${count} 处。未保存文件只改草稿，不写入磁盘。`
         + (replaceable.length < targets.length ? `\n${targets.length - replaceable.length} 个有未保存修改的文件会被跳过。` : ''),
       confirmLabel: '全部替换',
       danger: true,
     })) return
+    if (resultSeq !== searchSeq.current) return // The query or exclusion changed while confirming.
     setReplacing(true)
     setSearchError('')
     setSearchNotice('')
     try {
-      const value = unwrap(await rpc.call('/api', 'world-vscode-search/replace', {
-        sessionId: session.id, root: rootPath, query, replacement: replaceText,
-        regex: searchFlags.regex, caseSensitive: searchFlags.caseSensitive,
-        paths: replaceable, skip: dirtyPaths,
-      }))
-      const changed = value?.files || []
-      const skipped = value?.skipped || []
+      const groups = new Map(), changed = [], skipped = []
+      let draftsChanged=0
+      const value = {replacements:0,fileCount:0}
+      const drafts=replaceable.filter(f=>f.draft)
+      if (drafts.length) await withDraftWorker(new AbortController().signal,async request=>{
+        const current=f=>{ const t=tabsRef.current.find(t=>sameFolder(t.path,f.target) && (!t.kind || t.designKey))
+          if (!t || !isDirty(t) || isLocked(t) || t.srw?.readOnly || savingRef.current || !mounted.current) return null
+          const snapshot=draftSnapshot(t)
+          return t.id === f.tabId && snapshot.stamp === f.stamp && snapshot.revision === f.revision ? {t,snapshot} : null
+        }
+        for (const f of drafts) {
+          const before=current(f)
+          if (!before) {skipped.push({path:f.path,reason:'草稿已变化，请重新搜索'});continue}
+          const result=await request({text:before.snapshot.read(),options:{query,...searchFlags},replacement:replaceText})
+          const live=current(f)
+          if (!live || result.count !== f.count) {skipped.push({path:f.path,reason:'草稿已变化，请重新搜索'});continue}
+          const {t}=live, handle=largeHandles.current.get(t.id)
+          if (t.designKey) restoreSource(t,t.designKey===outerActive,result.text)
+          else if (handle) handle.replace({from:0,to:handle.doc().length,insert:result.text})
+          else if (t.document.large) {
+            const document=largeDocument({...t.document,source:result.text})
+            setTabs(list=>list.map(item=>item.id===t.id ? {...item,document,edited:true,pinned:true} : item))
+          } else {
+            const node=shellRef.current?.querySelector(`textarea[data-source-tab="${CSS.escape(t.id)}"]`)
+            if (node) node.value=result.text
+            setTabs(list=>list.map(item=>item.id===t.id ? applyNativeEdit(item,{value:result.text,caret:result.text.length,type:'input.replace'}) : item))
+          }
+          draftsChanged++;value.fileCount++;value.replacements+=result.count
+        }
+      })
+      for (const f of replaceable) { if (f.draft) continue; if (!groups.has(f.root)) groups.set(f.root,[]); groups.get(f.root).push(f) }
+      for (const [root, files] of groups) {
+        const result = unwrap(await rpc.call('/api','world-vscode-search/replace',{
+          sessionId:session.id,root,query,replacement:replaceText,regex:searchFlags.regex,caseSensitive:searchFlags.caseSensitive,
+          paths:files.map(f=>f.path),expected:files.map(f=>[f.path,f.count ?? f.matches.length]),skip:tabsRef.current.filter(isDirty).map(t=>t.path),exclude:searchExclude,
+        }))
+        value.replacements += result.replacements; value.fileCount += result.fileCount
+        changed.push(...result.files.map(f=>({...f,target:joinPath(root,f.path)}))); skipped.push(...result.skipped)
+      }
       // 打开着且没有草稿的标签跟着刷新，避免之后保存时用旧内容覆盖替换结果。
       const reloadWarnings = []
       for (const file of changed) {
-        const tab = tabsRef.current.find(item => relativeToRoot(item.path) === file.path)
+        const tab = tabsRef.current.find(item => sameFolder(item.path,file.target))
         // 请求发出后仍可能继续输入；重读返回时再次检查草稿，不能覆盖新输入。
         if (tab && !isDirty(tab)) {
           const loaded = await loadFile(tab.id, tab.path, true, undefined, tab.root)
@@ -3645,9 +4140,10 @@ export function VscodeWindow({ toolHistory, replaySearch,
             reloadWarnings.push(`${file.path}：${loaded.error.message}`)
         }
       }
-      searchRef.current() // The query may have changed while replacement was running.
+      if (draftsChanged) requestAnimationFrame(()=>{ if (mounted.current) searchRef.current() })
+      else searchRef.current() // The query may have changed while replacement was running.
       const resultNotice = value?.replacements
-        ? `已替换 ${value.replacements} 处 · ${value.fileCount} 个文件${skipped.length ? `，跳过 ${skipped.length} 个` : ''}`
+        ? `已替换 ${value.replacements} 处 · ${value.fileCount} 个文件${draftsChanged ? `（含 ${draftsChanged} 个未保存草稿）` : ''}${skipped.length ? `，跳过 ${skipped.length} 个` : ''}`
         : (skipped[0] ? `没有替换：${skipped[0].reason}` : '没有可替换的内容。')
       setSearchNotice({ summary: [resultNotice, ...reloadWarnings].join('\n'),
         details: [...skipped.map(file => `${file.path}：${file.reason}`), ...reloadWarnings].join('\n') })
@@ -3660,9 +4156,9 @@ export function VscodeWindow({ toolHistory, replaySearch,
 
   React.useEffect(() => {
     if (sideViewRef.current !== 'search' || !session?.id) return undefined
-    const timer = window.setTimeout(() => searchRef.current(), SEARCH_DEBOUNCE)
+    const timer = searchTimer.current = window.setTimeout(() => searchRef.current(), SEARCH_DEBOUNCE)
     return () => window.clearTimeout(timer)
-  }, [searchText, searchFlags, session?.id])
+  }, [searchText, searchFlags, searchExclude, workspaceRoots, session?.id])
 
   React.useEffect(() => () => { searchAbort.current?.abort() }, [])
 
@@ -3670,11 +4166,27 @@ export function VscodeWindow({ toolHistory, replaySearch,
   React.useEffect(() => { if (!phone) saveSidebar({ open: desktopSidebarOpen }) }, [desktopSidebarOpen, phone])
   React.useEffect(() => { saveSidebar({ view: sideView }) }, [sideView])
 
-  /** 点击搜索结果：确保文件已打开，然后把光标落到那一行。 */
-  const revealHit = (filePath, match) => {
-    const target = absolutePath(filePath)
-    void openFile(target, true, undefined, undefined, 'source')
-    setReveal({ path: target, line: match.line, column: match.column, nonce: ++revealSeq.current })
+  const openPosition = async (path, root, mode, position) => {
+    const intent = {path, nonce:++revealSeq.current}
+    openingPosition.current = intent
+    try {
+      const tab = await openFile(path,true,undefined,root,mode)
+      if (openingPosition.current !== intent) return
+      if (!tab) { openingPosition.current = null; return }
+      setReveal({...intent, ...position, tab:tab.id})
+      const result = await tab.task
+      if ((result?.error || result?.preview) && openingPosition.current === intent) {
+        openingPosition.current = null
+        setReveal(current => current?.nonce === intent.nonce ? null : current)
+      }
+    } catch (error) {
+      if (openingPosition.current === intent) { openingPosition.current = null; setError(error.message) }
+    }
+  }
+  const revealHit = (file, match) => {
+    const mode = enabledPB?.searchResultMode?.(file.target) ?? 'source'
+    return openPosition(file.target,file.root,mode,{line:match.line, column:match.column,
+      design:mode === 'design' && enabledPB?.supportsSearchPosition, draft:!!file.draft})
   }
 
   // Retained buttons must still use the current folder, tabs and opener when activated.
@@ -3683,10 +4195,31 @@ export function VscodeWindow({ toolHistory, replaySearch,
 
   // A slow painter parse must not bring back a jump after the user leaves its target.
   React.useEffect(() => {
-    if (reveal?.design && activeId !== reveal.tab && designOwner?.id !== reveal.tab) setReveal(null)
+    if (activeId && reveal?.design && activeId !== reveal.tab && designOwner?.id !== reveal.tab) setReveal(null)
   }, [reveal, activeId, designOwner?.id])
   const finishPainterJump = (parent, view, error) => {
+    if (reveal?.painter) {
+      setReveal(null)
+      openingPosition.current = null
+      if (view) openDesignView(parent, view)
+      else setError(error?.message || '留言引用的 PB 成员已不存在。')
+      return
+    }
+    if (reveal?.navigation) {
+      if (navigation.pending !== reveal.navigation) return
+      setReveal(null)
+      if (error || !view) { navigation.finish(reveal.navigation,true); setError(error?.message || '历史记录中的 PB 成员已不存在。') }
+      else openDesignView(parent,view)
+      return
+    }
+    if (view !== 'script' && (view || error)) openingPosition.current = null
     if (error) { setReveal(null); setError(error.message); return }
+    if (reveal?.line != null) {
+      // Keep the full-file position for 返回源码 even when a row has no painter representation.
+      setReveal(current => current === reveal ? {...current, design:false} : current)
+      if (view) openDesignView(parent, view)
+      return
+    }
     if (view) { setReveal(null); openDesignView(parent, view); return }
     // No painter surface owns this definition (e.g. a forward-only prototype).
     // Use the existing source reveal on this same draft, without reading the file again.
@@ -3697,7 +4230,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
 
   // Resolve against the opened draft (including a virtual editor), not a second RPC/export.
   React.useEffect(() => {
-    if (!reveal?.member || reveal.design || active?.path !== reveal.path || !active.document) return
+    if (!pb || !reveal?.member || reveal.design || active?.path !== reveal.path || !active.document) return
     const viewer = largeHandles.current.get(active.id), source = viewer?.doc() ?? tabText(active)
     const controller = new AbortController()
     findMemberDefinition(source, reveal.scope, reveal.member, controller.signal).then(hit => {
@@ -3709,10 +4242,18 @@ export function VscodeWindow({ toolHistory, replaySearch,
   }, [reveal, active?.path, active?.id, active?.document, active?.draft])
 
   React.useEffect(() => {
-    if (!reveal || reveal.member || !active?.document || active.path !== reveal.path) return
+    // Consume a source position only when its editor is visible, including after leaving the designer.
+    if (!reveal || reveal.design || reveal.member || !active?.document || active.kind || active.openAsDesign || active.path !== reveal.path) return
     if (revealedSeq.current === reveal.nonce) return
     const viewer = largeHandles.current.get(active.id)
-    if (viewer) { revealedSeq.current = reveal.nonce; viewer.reveal(reveal.line, reveal.column); return }
+    if (viewer) {
+      revealedSeq.current = reveal.nonce
+      sourceJump.current = true
+      viewer.reveal(reveal.line, reveal.column)
+      sourceJump.current = false
+      navigation.finish(reveal.navigation)
+      return
+    }
     const node = textareaRef.current
     if (!node) return
     revealedSeq.current = reveal.nonce
@@ -3741,11 +4282,44 @@ export function VscodeWindow({ toolHistory, replaySearch,
     node.scrollTop = top
     scrollTopRef.current = node.scrollTop
     setScrollTop(node.scrollTop)
+    sourceJump.current = true
     syncCaret(node)
-  }, [reveal, active?.id, active?.document, active?.path, lineHeight, wrap])
+    sourceJump.current = false
+    navigation.finish(reveal.navigation)
+  }, [reveal, active?.id, active?.document, active?.path, active?.kind, active?.openAsDesign, lineHeight, wrap])
+
+  const outsideHistory = !findAvailable && active?.view !== 'script'
+  const canGoBack = navigation.back || (outsideHistory && !!navigation.current)
+  const cancelNavigation = () => {
+    openingPosition.current = null
+    if (!navigation.pending) return
+    navigation.finish(navigation.pending)
+    setReveal(current => current?.navigation ? null : current)
+  }
+  navigateRef.current = async step => {
+    const ticket = navigation.move(step,outsideHistory)
+    if (!ticket) return
+    openingPosition.current = null
+    setReveal(null)
+    const {place} = ticket, design = Boolean(place.signature)
+    try {
+      if (design && !enabledPB?.supportsNavigationHistory) throw Error('请启用 PowerBuilder 插件后再打开此脚本位置。')
+      const opened = await openFile(place.path,true,undefined,place.root,design ? 'design' : 'source')
+      if (navigation.pending !== ticket) return
+      if (!opened) { navigation.finish(ticket); return }
+      setReveal({...place, design, tab:opened.id, navigation:ticket, nonce:++revealSeq.current})
+      const result = await opened.task
+      if ((result?.error || result?.preview) && navigation.pending === ticket) {
+        navigation.finish(ticket,true); setReveal(current => current?.navigation === ticket ? null : current)
+      }
+    } catch (error) { if (navigation.pending === ticket) { navigation.finish(ticket,true); setError(error.message) } }
+  }
 
   // Explicit app commands share the editor's normal loading and reveal paths; no draft text leaves the window.
   desktopHandle.current = {
+    findReplyObjects(root, key) {
+      return pbProject && sameFolder(root, rootPath) ? objectIndex?.find(key) : null
+    },
     taskbarSource(focused) {
       if (minimized || pickerOpenRef.current) return null
       const shell = shellRef.current
@@ -3762,14 +4336,19 @@ export function VscodeWindow({ toolHistory, replaySearch,
       if (!node || node.closest('.world-vscode-pane') !== pane) return null
       const owner = tab.kind === 'srw-view' ? tabs.find(item => item.designKey === owners.get(tab.id)) : null
       const source = saveOwner(tab, owner)
-      return taskbarSource(node, source?.path, isDirty(source), node.worldLineTops || (tab === active ? tops : null))
+      const captured = taskbarSource(node, source?.path, isDirty(source), node.worldLineTops || (tab === active ? tops : null))
+      if (!captured) return null
+      const member = node.closest('.world-srw-code-input')?.dataset
+      const painter = member?.signature ? { scope: member.scope, signature: member.signature }
+        : member?.declare ? { declare: member.declare } : undefined
+      return { ...captured, root: source.root, painter }
     },
     focus() {
       const shell = shellRef.current
       if (!shell || minimizedRef.current) return false
       const current = window.document.activeElement
       if (pickerOpenRef.current) {
-        const card = shell.querySelector('[data-world-error-details]') || pickerCardRef.current
+        const card = shell.querySelector('[data-world-error-details], [data-world-gutter-diff]') || pickerCardRef.current
         if (!card) return false
         if (!card.contains(current)) card.querySelector('input:not(:disabled), button:not(:disabled)')?.focus({ preventScroll: true })
         if (!card.contains(window.document.activeElement)) return false
@@ -3791,7 +4370,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
     }),
     async openFile(command, signal) {
       signal?.throwIfAborted()
-      if (pickerOpenRef.current) throw desktopError(errorDetails ? '请先关闭错误详情。' : quickOpen ? '编辑器正在搜索文件，请先完成或关闭对话框。' : '编辑器正在选择文件夹，请先完成或关闭对话框。', 'WORLD_DESKTOP_BUSY')
+      if (pickerOpenRef.current) throw desktopError(gutterDetails ? '请先关闭此处差异。' : errorDetails ? '请先关闭错误详情。' : quickOpen ? '编辑器正在搜索文件，请先完成或关闭对话框。' : '编辑器正在选择文件夹，请先完成或关闭对话框。', 'WORLD_DESKTOP_BUSY')
       const path = normalizePath(command.path)
       const existing = tabsRef.current.find(tab => tab.path === path && tab.kind !== 'diff')
       if (command.refresh && isDirty(existing)) throw desktopError('文件有未保存修改，不能重新读取并覆盖草稿。', 'WORLD_DESKTOP_DIRTY')
@@ -3800,15 +4379,15 @@ export function VscodeWindow({ toolHistory, replaySearch,
       let loaded = await opened.task
       signal?.throwIfAborted()
       if (loaded?.error) throw loaded.error
-      if (isDocumentPreviewPath(path)) {
-        if (command.refresh) setTabs(list => list.map(tab => tab.id === opened.id
-          ? { ...tab, previewRevision: (tab.previewRevision || 0) + 1 } : tab))
-        await waitForDesktop(() => tabsRef.current.some(tab => tab.id === opened.id && tab.kind === 'document'), signal)
-        return { path, preview: true, refreshed: command.refresh === true }
-      }
       if (command.refresh && existing?.document) {
         loaded = await loadFile(opened.id, path, true, signal)
         if (loaded?.error) throw loaded.error
+      }
+      if (loaded?.preview || isDocumentPreviewPath(path)) {
+        if (command.refresh && existing?.kind === 'document') setTabs(list => list.map(tab => tab.id === opened.id
+          ? { ...tab, previewRevision: (tab.previewRevision || 0) + 1 } : tab))
+        await waitForDesktop(() => tabsRef.current.some(tab => tab.id === opened.id && tab.kind === 'document'), signal)
+        return { path, preview: true, refreshed: command.refresh === true }
       }
       await waitForDesktop(() => tabsRef.current.find(tab => tab.id === opened.id && tab.document), signal)
       const nonce = ++revealSeq.current
@@ -3818,6 +4397,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
     },
   }
   React.useEffect(() => onDesktopRegister?.(windowKey, {
+    findReplyObjects: (root, key) => desktopHandle.current.findReplyObjects(root, key),
     taskbarSource: focused => desktopHandle.current.taskbarSource(focused),
     focus: () => desktopHandle.current.focus(),
     getState: () => desktopHandle.current.getState(),
@@ -3827,7 +4407,31 @@ export function VscodeWindow({ toolHistory, replaySearch,
   const treeRoots = workspaceRoots.length ? workspaceRoots : [treeRoot]
   const toggleGroup = id => setExpanded(current => { const next = new Set(current); if (!next.delete(id)) next.add(id); return next })
   const explorerActions = React.useRef(null)
-  React.useLayoutEffect(() => { explorerActions.current = { toggleDir, warmDir, openFile, openProject, openFileMenu, toggleGroup } })
+  // Open the actual draft PBL entry through the same tab/painter pipeline as the tree.
+  const openDraftObject = React.useCallback((library, object) => {
+    const path=joinPath(normalizePath(library),object)
+    return explorerActions.current.openFile(path,true,undefined,rootPath,painterPath(path)?'design':'source')
+  },[rootPath])
+  // Only a live file tab in this window can contribute a reference. Painter panes share their owner's path.
+  const classificationPath = (transfer, dropping) => {
+    if (!transfer.types.includes(TAB_DRAG_TYPE)) return ''
+    let id = draggedTab.current
+    if (dropping) {
+      let source
+      try { source = JSON.parse(transfer.getData(TAB_DRAG_TYPE)) } catch { return '' }
+      if (source?.windowKey !== windowKey) return ''
+      id = source.id
+    }
+    if (!id) return ''
+    const tab = tabsRef.current.find(item => item.id === id)
+    if (tab && (!tab.kind || tab.kind === 'document')) return tab.path
+    return (tab?.kind === 'srw-view' ? parents[owners.get(id)] : parents[id])?.srw?.path || ''
+  }
+  const openClassifiedFile = path => openFile(path, true, undefined, workspaceRootFor(path) ||
+    (withinFolder(path, otherDirectory) ? otherDirectory : withinFolder(path, gitRoot) ? gitRoot : rootPath))
+  React.useLayoutEffect(() => { explorerActions.current = {
+    toggleDir, warmDir, openFile, openProject, openFileMenu, toggleGroup, classificationPath, openClassifiedFile,
+  } })
   const busyDir = [...expanded].some(dir => tree.get(dir)?.loading)
   // 分组与分屏判定：下面决定「主编辑区这一帧画不画」要先知道它，所以提前到这里。
   const lineCount = React.useMemo(() => countLines(tabText(active), active?.document), [active?.draft, active?.document])
@@ -3977,10 +4581,10 @@ export function VscodeWindow({ toolHistory, replaySearch,
   })
 
   const searchAllOpen = Boolean(searchResult?.files.length)
-    && searchResult.files.every(file => searchOpen.has(file.path))
+    && searchResult.files.every(file => searchOpen.has(file.target))
   const toggleAllSearchFiles = () => {
     if (!searchResult?.files.length) return
-    setSearchOpen(searchAllOpen ? new Set() : new Set(searchResult.files.map(file => file.path)))
+    setSearchOpen(searchAllOpen ? new Set() : new Set(searchResult.files.map(file => file.target)))
   }
 
 
@@ -4019,22 +4623,22 @@ export function VscodeWindow({ toolHistory, replaySearch,
               changeSearchText('')
             } else if (event.altKey && event.key.toLowerCase() === 'c') {
               event.preventDefault()
-              setSearchFlags(flags => ({ ...flags, caseSensitive: !flags.caseSensitive }))
+              invalidateSearch(); setSearchFlags(flags => ({ ...flags, caseSensitive: !flags.caseSensitive }))
             } else if (event.altKey && event.key.toLowerCase() === 'r') {
               event.preventDefault()
-              setSearchFlags(flags => ({ ...flags, regex: !flags.regex }))
+              invalidateSearch(); setSearchFlags(flags => ({ ...flags, regex: !flags.regex }))
             }
           },
         }),
         h('button', {
           type: 'button', className: `world-vscode-search-flag${searchFlags.caseSensitive ? ' is-on' : ''}`,
           title: '区分大小写 (Alt+C)', 'aria-label': '区分大小写', 'aria-pressed': searchFlags.caseSensitive,
-          onClick: () => setSearchFlags(flags => ({ ...flags, caseSensitive: !flags.caseSensitive })),
+          onClick: () => { invalidateSearch(); setSearchFlags(flags => ({ ...flags, caseSensitive: !flags.caseSensitive })) },
         }, 'Aa'),
         h('button', {
           type: 'button', className: `world-vscode-search-flag${searchFlags.regex ? ' is-on' : ''}`,
           title: '使用正则表达式 (Alt+R)', 'aria-label': '使用正则表达式', 'aria-pressed': searchFlags.regex,
-          onClick: () => setSearchFlags(flags => ({ ...flags, regex: !flags.regex })),
+          onClick: () => { invalidateSearch(); setSearchFlags(flags => ({ ...flags, regex: !flags.regex })) },
         }, '.*')),
       replaceOpen ? h('div', { className: 'world-vscode-search-box is-replace' },
         h('span', { className: 'world-vscode-search-glyph' }, h(ReplaceIcon, { size: 14 })),
@@ -4053,6 +4657,12 @@ export function VscodeWindow({ toolHistory, replaySearch,
           title: '全部替换', 'aria-label': '全部替换',
           disabled: !canReplace, onClick: () => void performReplace(null, true),
         }, h(ReplaceIcon, { size: 15 }))) : null,
+      h('div', { className: 'world-vscode-search-box' }, h('input', {
+        className: 'world-vscode-search-exclude', value: searchExclude, spellCheck: false, maxLength: 1000,
+        placeholder: '排除文件', 'aria-label': '排除文件', title: '多个规则用逗号分隔，例如 *.bak, **/backup/**',
+        onChange: event => { invalidateSearch(); setSearchExclude(event.target.value) },
+        onKeyDown: event => { if (event.key === 'Enter') { event.preventDefault(); searchRef.current() } },
+      })),
       h('div', { className: 'world-vscode-search-summary', role: 'status' },
         searchBusy || replacing ? h('i', { className: 'world-vscode-search-spin' }) : null,
         h('span', null, replacing ? '替换中…' : summary),
@@ -4070,25 +4680,26 @@ export function VscodeWindow({ toolHistory, replaySearch,
               h('span', null, `没有与 “${query}” 匹配的内容。`),
               h('small', null, '试试更短的词，或关掉区分大小写。'))
             : result.files.map(file => {
-              const open = searchOpen.has(file.path)
-              return h('div', { key: file.path, className: 'world-vscode-search-file' },
+              const open = searchOpen.has(file.target)
+              return h('div', { key: file.target, className: 'world-vscode-search-file' },
                 h('div', { className: 'world-vscode-search-file-row' },
                   h('button', {
                     type: 'button', className: `world-vscode-search-file-head${open ? ' is-open' : ''}`,
-                    title: file.path, 'aria-expanded': open,
-                    onClick: () => toggleSearchFile(file.path),
+                    title: file.target + (file.draft ? ' · 未保存草稿' : ''), 'aria-expanded': open,
+                    onClick: () => toggleSearchFile(file.target),
                   },
                   h(Twist, { open }),
                   h('span', { className: `world-vscode-file-icon ${entryIconClass(baseName(file.path))}` }, h(FileIcon)),
                   h('span', { className: 'world-vscode-search-name' }, baseName(file.path)),
-                  dirName(file.path) ? h('span', { className: 'world-vscode-search-dir' }, dirName(file.path)) : null,
-                  h('i', { className: 'world-vscode-search-count' }, file.matches.length)),
+                  file.draft && h('small',{className:'world-vscode-search-note'},'草稿'),
+                  (extraRoots.length || dirName(file.path)) ? h('span', { className: 'world-vscode-search-dir' }, extraRoots.length ? `${file.root}/${dirName(file.path)}` : dirName(file.path)) : null,
+                  h('i', { className: 'world-vscode-search-count' }, file.count ?? file.matches.length)),
                   replaceOpen ? h('button', {
                     type: 'button', className: 'world-vscode-search-file-replace',
                     title: `在 ${file.path} 中替换`, 'aria-label': `在 ${file.path} 中替换`,
-                    disabled: !canReplace, onClick: () => void performReplace([file.path], false),
+                    disabled: !canReplace, onClick: () => void performReplace([file], false),
                   }, h(ReplaceIcon, { size: 13 })) : null),
-                open ? h(SearchHits, { file, revealRef: revealHitRef }) : null)
+                open ? h(SearchHits, {file,revealRef:revealHitRef,pageRef:searchPageRef}) : null)
             })))
   }
 
@@ -4235,7 +4846,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
           staged ? '已取消暂存' : '已暂存'),
       }, h(StageIcon, { undo: staged }))),
     picking && h('div', { className: 'world-vscode-git-actions', 'aria-busy': Boolean(gitOp) },
-      h('button', { type: 'button', disabled: Boolean(gitOp || !selected.length),
+      h('button', { type: 'button', className: 'world-vscode-git-pick-apply', disabled: Boolean(gitOp || !selected.length),
         onClick: () => void applyPick(selected, staged),
       }, `${staged ? '取消暂存' : '暂存'}所选（${selected.length}）`)),
     gitTreeRows(buildGitTree(list), staged, 0, ''))
@@ -4244,7 +4855,8 @@ export function VscodeWindow({ toolHistory, replaySearch,
   /** Diff controls share the sidebar workflow; historical patches remain read-only. */
   const diffEditor = tab => {
     if (tab.root !== gitRoot) return h('div', { className: 'world-vscode-git-note' }, `此差异属于另一个 Git 目录：${tab.root}`)
-    const file = !tab.commit && git?.files?.find(file => file.path === tab.path)
+    if (tab.baseline && tab.baseline !== baseline.id) return h('div',{className:'world-vscode-git-note'},'此标签的临时基线未启用。')
+    const file = !tab.baseline && !tab.commit && git?.files?.find(file => file.path === tab.path)
     return h(GitDiffView, { tab, limit: DIFF_RENDER_LIMIT, busy: Boolean(gitOp), dirty: dirtyGitFile(file),
       onRefresh: () => void loadGitDiff(tab.id, tab),
       onHunk: hunk => void runGit(tab.staged ? 'unstage-hunk' : 'stage-hunk',
@@ -4309,11 +4921,20 @@ export function VscodeWindow({ toolHistory, replaySearch,
         current?.value?.truncated && !current.busy ? h('div', { className: 'world-vscode-git-note' }, '仅显示最近 20 条提交；输出过长时只显示完整记录。') : null) : null)
   }
 
+  const baselineRows = () => {
+    const files=new Map((baseline.state?.files || []).map(f=>[f.path.toLowerCase(),f]))
+    for(const t of tabs) if(isDirty(t) && withinFolder(t.path,rootPath)) {
+      const path=relativeToFolder(t.path,rootPath)
+      if(/^[^/]+\.pb[ld]\/[^/]+\.sr[adfmqsuwpjx]$/i.test(path)) files.set(path.toLowerCase(),{...files.get(path.toLowerCase()),path,worktree:files.get(path.toLowerCase())?.worktree || 'M',draft:true})
+    }
+    return [...files.values()].map(file=>h('button',{key:file.path,type:'button',className:'world-vscode-git-file','data-git-path':file.path,
+      disabled:!baseline.id,onClick:()=>openGitDiff({...file,baseline:baseline.id},false)},`${file.worktree}  ${file.path}${file.draft ? '（未保存）' : ''}`))
+  }
   const gitPanel = () => h('div', { className: 'world-vscode-git' },
     h('div', { className: 'world-vscode-git-branch' },
       h('span', { className: 'world-vscode-git-branch-icon' }, h(BranchIcon)),
       h('span', { className: 'world-vscode-git-branch-name', title: git?.root || '' },
-        !rootPath ? '先打开文件夹' : !git ? '读取中…' : git.repo ? (git.branch || 'HEAD') : '未检测到仓库'),
+        !rootPath ? '先打开文件夹' : !git ? '读取中…' : git.repo ? (git.branch || 'HEAD') : baseline.eligible ? 'PB 工程临时基线' : '未检测到仓库'),
       git?.ahead ? h('span', { className: 'world-vscode-git-track is-ahead', title: `领先上游 ${git.ahead} 个提交` }, `↑${git.ahead}`) : null,
       git?.behind ? h('span', { className: 'world-vscode-git-track is-behind', title: `落后上游 ${git.behind} 个提交` }, `↓${git.behind}`) : null),
     git?.repo ? h(React.Fragment, null,
@@ -4347,6 +4968,16 @@ export function VscodeWindow({ toolHistory, replaySearch,
       : null,
     h('div', { className: 'world-vscode-git-list' },
       !git ? h('div', { className: 'world-vscode-git-empty' }, '正在读取 Git 状态…')
+        : !git.repo && baseline.eligible ? h(React.Fragment,null,
+          typeof baseline.state?.canUndo==='boolean' && h('div',{className:'world-vscode-git-actions'},
+            h('button',{type:'button',disabled:baseline.state.loading || !!baseline.state.operation || !baseline.state.files.length || !!baseline.state.error,
+              title:'将全部已保存的对象更改设为新基线，不包含未保存草稿',onClick:()=>void baseline.changeHead('commit')},baseline.state.operation==='commit' ? '提交中…' : '提交'),
+            h('button',{type:'button',disabled:!baseline.state.canUndo || !!baseline.state.operation,
+              title:'退回上一版比较基线，不改动工程文件或草稿',onClick:()=>void baseline.changeHead('undo')},baseline.state.operation==='undo' ? '撤销中…' : '撤销上次提交')),
+          baseline.state?.actionError && h('div',{className:'world-vscode-git-msg is-error',role:'alert'},baseline.state.actionError),
+          h('div',{className:'world-vscode-git-note'},baseline.state?.error || (baseline.state?.loading || !baseline.id ? '正在读取临时基线…' : `相对当前临时基线：${baseline.state.files.length} 项已保存更改`)),
+          ...baselineRows(),
+          h('button',{type:'button',onClick:()=>openPicker('git')},'选择 Git 文件夹'))
         : !git.repo ? h('div', { className: 'world-vscode-git-empty' },
           h('span', null, git.statusError ? errorMessage(`读取 Git 状态失败：${git.statusError}`, git.statusError) : '这个文件夹不在 Git 仓库中。'),
           h('button', { type: 'button', onClick: () => openPicker('git') }, '选择 Git 文件夹'))
@@ -4368,26 +4999,82 @@ export function VscodeWindow({ toolHistory, replaySearch,
         disabled: !ima.available, title: ima.error || 'IMA 当前不可用', error: ima.error,
       })
     }
-    for (const project of pluginRoots?.projects || []) {
+    for (const project of (enabledPB && pluginRoots?.projects) || []) {
       if (!project || typeof project.root !== 'string' || !project.root) continue
       items.push({
         id: project.id, kind: project.kind === 'exe' ? 'exe' : 'pbt', label: project.name,
         path: normalizePath(project.root),
-        note: `PB${project.pbVersion ?? '?'} · ${project.libraries}库`,
+        project, note: `${project.libraries}库`,
       })
     }
     for (const path of recentFolders) if (/\.zip\.workspace$/i.test(path)) items.push({
       id: `zip:${path}`, kind: 'zip', label: baseName(path).slice(0, -'.workspace'.length), path, note: 'ZIP 工作目录',
     })
     return items
-  }, [pluginRoots, recentFolders])
+  }, [pluginRoots, recentFolders, enabledPB])
 
-  /** 模态目录选择器：只列子目录，路径与「上一级」在顶部。 */
+  const saveProjectVersion = async (project, pbVersion) => {
+    const { id, plugin, pbtPath } = project
+    if (versionEdits[id]?.pending || pbVersion === project.pbVersion) return
+    setVersionEdits(edits => ({ ...edits, [id]: { pending: pbVersion } }))
+    let error = ''
+    try {
+      const saved = unwrap(await rpc.call('/api', `${plugin}-project/set-version`, { path: pbtPath, pbVersion }))
+      if (saved?.pbVersion !== pbVersion) throw new Error('登记插件未确认新版本。')
+      if (mounted.current) await scanRootsRef.current()
+    } catch (cause) { error = `未能修改 ${project.name} 的 PB 版本：${cause.message || cause}` }
+    if (mounted.current) setVersionEdits(edits => {
+      const next = { ...edits }
+      if (error) next[id] = { error }
+      else delete next[id]
+      return next
+    })
+  }
+
+  // The version control is a sibling of the navigation button, so selecting a
+  // version (also by keyboard) never opens the project or dismisses the picker.
+  const pluginRootRow = (item, button) => {
+    const { project } = item
+    if (!project) return h(React.Fragment, { key: item.id }, button, detailsButton(item.error))
+    const edit = versionEdits[item.id], label = `${item.label} 的 PB 版本`
+    const current = project.pbVersion
+    return h(React.Fragment, { key: item.id },
+      h('div', { className: 'world-vscode-project-location' }, button,
+        h(ProjectVersionMenu, { label, current, pending: edit?.pending, versions: PBVM_VERSIONS,
+          onSelect: code => void saveProjectVersion(project, code) })),
+      edit?.error && h('div', { className: 'world-vscode-error', role: 'alert' }, edit.error))
+  }
+
+  const workspaceDirectoryDialog = () => {
+    const owner = {
+      open: true, busy: false, onCancel: () => setDirectoryFlow(false),
+      onError: message => setDirectoryFlow(false, message),
+      onPicked: path => { setDirectoryFlow(false); void browseTo(normalizePath(path), true) },
+    }
+    const service = h(DirectoryPickerRequest, { ...owner, getDirectoryPicker })
+    const legacy = renderSlot?.(WORLD_DIRECTORY_FLOW, owner, { fallback: service }) ?? service
+    return renderFactorySlot?.('workspace.directory.browser', { ...owner,
+      // Only the newer footer action returns an already registered workspace.
+      onActionPicked: () => { closePicker(); void scanRootsRef.current?.() },
+    }, { fallback: legacy }) ?? legacy
+  }
+
+  /** 文件夹模式只列目录；工程登记模式也列出可选的 PB 文件。 */
   const pickerDialog = () => {
-    const current = picker, title = current?.forGit ? '选择 Git 文件夹' : current?.adding ? '添加文件夹到工作区' : '打开文件夹'
-    const disabled = current?.forGit
+    const current = picker, forProject = current.forProject && !!enabledPB
+    const title = forProject ? '新增 PB 工程' : current.forGit ? '选择 Git 文件夹' : current?.adding ? '添加文件夹到工作区' : '打开文件夹'
+    const draftPath = normalizePath(pickerDraft.trim())
+    const { canRegister, provider, savedVersion, formats, entries, registrationHint, projectSelected } =
+      forProject && enabledPB ? enabledPB.projectPicker(current, draftPath, sameFolder) : { entries: current.entries }
+    const disabled = forProject ? current.busy || !projectSelected : current.forGit
       ? !pickerDraft.trim() || Boolean(current.busy) || (Boolean(current.error) && pickerDraft === current.path)
       : !current?.path || Boolean(current?.busy) || Boolean(current?.error) || (current.adding && pickerDraft !== current.path)
+    const confirm = () => {
+      if (disabled) return
+      if (!forProject) { void applyFolder('this'); return }
+      closePicker()
+      void openProject(draftPath, { provider, pbVersion: Number(current.pbVersion) || undefined })
+    }
     const recentItems = recentFolders.filter(path => path !== rootPath)
     return h('div', {
       className: 'world-vscode-picker', role: 'dialog', 'aria-modal': true, 'aria-label': title,
@@ -4413,24 +5100,30 @@ export function VscodeWindow({ toolHistory, replaySearch,
           h('path', { d: 'M12.4 8H4M7.4 4.6 4 8l3.4 3.4', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round' }))),
         h('input', {
           className: 'world-vscode-picker-input', value: pickerDraft, spellCheck: false, autoFocus: true,
-          'aria-label': '文件夹路径', title: '可直接输入或粘贴路径，按 Enter 跳转',
+          'aria-label': forProject ? '工程或文件夹路径' : '文件夹路径', title: forProject ? '可粘贴工程文件的绝对路径，或输入文件夹路径后按 Enter 浏览' : '可直接输入或粘贴路径，按 Enter 跳转',
           onChange: event => setPickerDraft(event.target.value),
           onKeyDown: event => {
             if (event.key !== 'Enter') return
             event.preventDefault()
             const next = pickerDraft.trim()
-            if (next) void browseTo(next)
+            if (forProject && isPbProject(next)) confirm()
+            else if (next) void browseTo(next)
           },
         }),
         h('button', {
-          type: 'button', className: 'world-vscode-picker-browse', title: '用系统对话框选择文件夹',
-          'aria-label': '浏览系统文件夹', disabled: Boolean(current?.busy),
-          onClick: () => void browseNative(),
+          type: 'button', className: 'world-vscode-picker-browse', title: forProject ? '使用 DSH 选择工作区目录或 PB 工程' : '用系统对话框选择文件夹',
+          'aria-label': forProject ? '浏览工程文件' : '浏览系统文件夹', disabled: Boolean(current?.busy),
+          onClick: forProject ? () => setDirectoryFlow(true) : browseNative,
         }, '浏览…')),
+      forProject && h('label', { className: 'world-vscode-picker-path' }, 'PBVM 版本',
+        h('select', { className: 'world-vscode-picker-input', value: current.pbVersion || '', disabled: !canRegister,
+          onChange: event => { const pbVersion = event.target.value; setPicker(state => state && { ...state, pbVersion }) },
+        }, h('option', { value: '' }, savedVersion ? `沿用已登记版本（${savedVersion}）` : '沿用工程设置或插件默认值'),
+        PBVM_VERSIONS.map(code => h('option', { key: code, value: String(code) }, `PB ${(code / 10).toFixed(1)}（${code}）`)))),
       // 最近打开 / 插件位置 / 子目录都放进同一个可滚动区：历史再多也只滚中间，
       // 底部的「取消 / 在新窗口打开 / 打开」始终留在对话框里。
       h('div', { className: 'world-vscode-picker-body' },
-        recentItems.length ? h('div', { className: 'world-vscode-picker-recent' },
+        !forProject && recentItems.length ? h('div', { className: 'world-vscode-picker-recent' },
           h('span', { className: 'world-vscode-picker-roots-head' }, '最近打开'),
           h('div', { className: 'world-vscode-picker-recent-list' },
             recentItems.map(path => h('button', {
@@ -4440,10 +5133,10 @@ export function VscodeWindow({ toolHistory, replaySearch,
             }, h('span', { className: 'world-vscode-picker-root-icon is-recent' }, h(FolderIcon, { open: false })),
             h('span', { className: 'world-vscode-picker-root-name' }, baseName(path)),
             h('span', { className: 'world-vscode-picker-root-note' }, nativePath(dirName(path) || path)))))) : null,
-        !current.forGit && pluginRootItems.length ? h('div', { className: 'world-vscode-picker-roots' },
+        !forProject && !current.forGit && pluginRootItems.length ? h('div', { className: 'world-vscode-picker-roots' },
           h('span', { className: 'world-vscode-picker-roots-head' }, '插件位置'),
           h('div', { className: 'world-vscode-picker-roots-list' },
-            pluginRootItems.map(item => h(React.Fragment, { key: item.id }, h('button', {
+            pluginRootItems.map(item => pluginRootRow(item, h('button', {
               type: 'button',
               className: `world-vscode-picker-root is-${item.kind}`,
               disabled: item.disabled,
@@ -4456,27 +5149,32 @@ export function VscodeWindow({ toolHistory, replaySearch,
               },
             }, h('span', { className: 'world-vscode-picker-root-icon is-' + item.kind }, h(FolderIcon, { open: false })),
             h('span', { className: 'world-vscode-picker-root-name' }, item.label),
-            h('span', { className: 'world-vscode-picker-root-note' }, item.note)), detailsButton(item.error))))) : null,
+            h('span', { className: 'world-vscode-picker-root-note' }, item.note)))))) : null,
         h('div', { className: 'world-vscode-picker-list' },
           current?.busy && h('div', { className: 'world-vscode-picker-note' }, '正在读取…'),
+          current.browseError && h('div', { className: 'world-vscode-error', role: 'alert' }, current.browseError),
           current?.error && h('div', { className: 'world-vscode-error' }, errorMessage(current.error)),
-          !current?.busy && !current?.error && !current?.folders?.length
-            ? h('div', { className: 'world-vscode-picker-note' }, '这个文件夹里没有子文件夹')
+          !current?.busy && !current?.error && !entries.length
+            ? h('div', { className: 'world-vscode-picker-note' }, forProject ? '没有子文件夹或匹配的工程文件' : '这个文件夹里没有子文件夹')
             : null,
-          !current?.busy && current?.folders?.map(item => h('button', {
-            key: item.name, type: 'button', className: 'world-vscode-picker-row',
-            title: item.name, onClick: () => void browseTo(joinPath(current.path, item.name)),
-          }, h(FolderIcon, { open: false }), h('span', null, item.name))),
-          current?.truncated ? h('div', { className: 'world-vscode-picker-note' }, '子文件夹过多，只显示前 2000 个。') : null)),
+          !current.busy && !current.error && entries.map(item => {
+            const path = joinPath(current.path, item.name), file = item.type === 'file'
+            return h('button', {
+              key: item.name, type: 'button', className: 'world-vscode-picker-row', title: item.name,
+              'aria-pressed': file ? sameFolder(path, draftPath) : undefined,
+              onClick: () => file ? setPickerDraft(path) : void browseTo(path),
+            }, file ? h(FileIcon) : h(FolderIcon, { open: false }), h('span', null, item.name))
+          }),
+          current?.truncated ? h('div', { className: 'world-vscode-picker-note' }, forProject ? '目录条目过多，可直接输入工程文件的绝对路径。' : '子文件夹过多，只显示前 2000 个。') : null)),
       h('footer', { className: 'world-vscode-picker-foot' },
-        h('span', { className: 'world-vscode-picker-hint' }, current.forGit ? '只更改 Git 目录，不切换工程，不同步文件。' : current.adding ? '保留现有文件夹和标签；搜索和 Git 仍使用原目录。' : '打开后资源管理器、搜索和 Git 都以这个文件夹为根。'),
+        h('span', { className: 'world-vscode-picker-hint' }, forProject ? registrationHint : current.forGit ? '只更改 Git 目录，不切换工程，不同步文件。' : current.adding ? '保留现有文件夹和标签；搜索和 Git 仍使用原目录。' : '打开后资源管理器、搜索和 Git 都以这个文件夹为根。'),
         h('div', { className: 'world-vscode-picker-actions' },
           h('button', { type: 'button', onClick: closePicker }, '取消'),
-          !current.forGit && !current.adding && h('button', { type: 'button', disabled, onClick: () => applyFolder('new') }, '在新窗口打开'),
+          !forProject && !current.forGit && !current.adding && h('button', { type: 'button', disabled, onClick: () => applyFolder('new') }, '在新窗口打开'),
           h('button', {
             type: 'button', className: 'is-primary', disabled,
-            onClick: () => applyFolder('this'),
-          }, current.forGit ? '绑定 Git 目录' : current.adding ? '添加' : '打开')))))
+            onClick: confirm,
+          }, forProject ? '登记' : current.forGit ? '绑定 Git 目录' : current.adding ? '添加' : '打开')))))
   }
 
   const renderWelcome = () => h('div', { className: 'world-vscode-welcome' },
@@ -4509,39 +5207,9 @@ export function VscodeWindow({ toolHistory, replaySearch,
     className: 'world-vscode-findbar-layer',
     style: { left: `${findPane?.x ?? 0}%`, width: `${findPane?.w ?? 100}%`,
       ...(findPane?.y ? { top: `calc(${findPane.y}% + var(--vscode-tabs-h, 36px) + 6px)` } : {}) },
-  }, h('div', {
-    className: 'world-vscode-findbar', role: 'search', 'aria-label': '当前文件查找替换',
-    onKeyDown: event => {
-      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeFind() }
-      else if (event.key === 'Enter') {
-        event.preventDefault()
-        if (event.target === findReplaceInputRef.current) replaceFound(event.ctrlKey || event.metaKey)
-        else stepFind(event.shiftKey ? -1 : 1)
-      }
-    },
-  },
-    h('div', { className: 'world-vscode-search-box' },
-      // 只读文件（含超大只读视图）永远替换不了：收起那个按钮，别展开一排点不动的控件
-      isLocked(active) ? null : h('button', { type: 'button', className: 'world-vscode-search-toggle', 'aria-label': '展开替换', 'aria-expanded': findReplace,
-        onClick: () => setFindReplace(value => !value) }, h(ReplaceToggleIcon, { open: findReplace })),
-      h('input', { ref: findInputRef, className: 'world-vscode-search-input', 'aria-label': '当前文件查找', placeholder: '查找当前文件',
-        value: findQuery, spellCheck: false, onChange: event => setFindQuery(event.target.value) }),
-      h('button', { type: 'button', className: `world-vscode-search-flag${findCase ? ' is-on' : ''}`, 'aria-label': '区分大小写',
-        'aria-pressed': findCase, onClick: () => setFindCase(value => !value) }, 'Aa'),
-      h('span', { className: 'world-vscode-find-count', role: 'status' }, findQuery
-        ? findMatches.length
-          ? `${Math.max(0, findIndex) + 1}/${findMatches.length}${findMatches.length >= MAX_TEXT_MATCHES ? '+' : ''}`
-          : '无匹配'
-        : '输入查找内容'),
-      h('button', { type: 'button', className: 'world-vscode-sidebar-act', 'aria-label': '上一处', disabled: !findMatches.length, onClick: () => stepFind(-1) }, '↑'),
-      h('button', { type: 'button', className: 'world-vscode-sidebar-act', 'aria-label': '下一处', disabled: !findMatches.length, onClick: () => stepFind(1) }, '↓'),
-      h('button', { type: 'button', className: 'world-vscode-sidebar-act', 'aria-label': '关闭当前文件查找', onClick: closeFind }, h(ClearIcon))),
-    findReplace && !isLocked(active) && h('div', { className: 'world-vscode-search-box' },
-      h('input', { ref: findReplaceInputRef, className: 'world-vscode-search-input', 'aria-label': '当前文件替换为', placeholder: '替换为',
-        value: findReplacement, spellCheck: false, onChange: event => setFindReplacement(event.target.value) }),
-      h('button', { type: 'button', className: 'world-vscode-find-action', disabled: !findMatches.length || isLocked(active), onClick: () => replaceFound(false) }, '替换'),
-      h('button', { type: 'button', className: 'world-vscode-find-action', disabled: !findMatches.length || isLocked(active), onClick: () => replaceFound(true) }, '全部替换'))))
+  }, h(FindBar, {readOnly:isLocked(active), count:findMatches.length, findQuery, findIndex, findCase, findReplace, findReplacement, findInputRef, findReplaceInputRef,
+    setFindQuery, setFindCase, setFindReplace, setFindReplacement, stepFind, replaceFound, closeFind}))
+
   const surfaceFor = (id, group) => {
     // 每个空组有独立的欢迎页宿主，不能与活动文件共享 primary。
     if (!id) return `empty:${group.gid}`
@@ -4604,21 +5272,31 @@ export function VscodeWindow({ toolHistory, replaySearch,
   const tabActions = React.useRef(null)
   React.useLayoutEffect(() => { tabActions.current = { activateTab, closeTab, pinTab, openTabMenu, draggedTab } })
   /** 每格自己的标签栏：组内的标签都列在这里，只有 active 那个显示内容。 */
-  const renderStrip = (entry, labelFor) => h('div', {
-    className: 'world-vscode-tabs', role: 'tablist', 'aria-label': '已打开的编辑器',
-    'data-world-group': entry.gid, 'data-world-active': entry.active,
-  }, entry.tabs.map(id => {
-    const tab = parents[id] || tabs.find(item => item.id === id)
-    if (!tab) return null
-    const parent = parents[id]
-    const selected = tab.id === activeId || Boolean(parent && outerActive === id)
-    // 分屏后每个组各显示一个标签；只有全局 active 那组会拿到 .active，其余组用 is-current
-    // 标出自己的当前标签，否则属性栏在显示 Properties 却看不出是哪个标签。
-    const current = entry.active === tab.id
-    const dirtyTab = parent ? tabs.some(item => (item.designKey === id || owners.get(item.id) === id) && isDirty(item)) : isDirty(tab)
-    return h(EditorTabHeader, { key: id, tab, isParent: Boolean(parent), selected, current, dirtyTab,
-      pinned: parent ? designPinned(parent) : tab.pinned, customLabel: labelFor?.(id), windowKey, activeTabRef, actions: tabActions })
-  }))
+  const renderStrip = (entry, labelFor, painter) => {
+    const headers = entry.tabs.map(id => {
+      const tab = parents[id] || tabs.find(item => item.id === id)
+      if (!tab) return null
+      const parent = parents[id]
+      const selected = tab.id === activeId || Boolean(parent && outerActive === id)
+      // 分屏后每个组各显示一个标签；只有全局 active 那组会拿到 .active，其余组用 is-current
+      // 标出自己的当前标签，否则属性栏在显示 Properties 却看不出是哪个标签。
+      const current = entry.active === tab.id
+      const dirtyTab = parent ? tabs.some(item => (item.designKey === id || owners.get(item.id) === id) && isDirty(item)) : isDirty(tab)
+      return h(EditorTabHeader, { key: id, tab, isParent: Boolean(parent), selected, current, dirtyTab,
+        designSource: parent?.srw?.path || (tab.kind === 'srw-view' ? painter?.srw?.path : undefined),
+        pinned: parent ? designPinned(parent) : tab.pinned, customLabel: labelFor?.(id), windowKey, activeTabRef, actions: tabActions })
+    })
+    const strip = { className: 'world-vscode-tabs', 'data-world-group': entry.gid, 'data-world-active': entry.active }
+    const tablist = { role: 'tablist', 'aria-label': '已打开的编辑器' }
+    if (!painter) return h('div', { ...strip, ...tablist }, headers)
+    const sibling = groupsOf(painter.layout).find(group => group.gid !== entry.gid)
+    return h('div', strip,
+      h(PainterPaneGrip, { disabled: !sibling, onPreview: setPaneDrop,
+        onMove: (target, edge) => changeLayout(painter.id, layout => movePane(layout, entry.gid, target, edge)) }),
+      h('div', { ...tablist, className: 'world-srw-pane-tabs' }, headers),
+      h('button', { type: 'button', className: 'world-srw-pane-close', 'aria-label': '关闭分栏', title: '关闭此分栏的所有视图',
+        onClick: () => closeTabs(entry.tabs, sibling?.active) }, '×'))
+  }
 
   const tabMenuTab = tabMenu ? parents[tabMenu.id] || tabs.find(item => item.id === tabMenu.id) : null
   const menuScope = owners.get(tabMenu?.id)
@@ -4627,6 +5305,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
     ? tabs.find(tab => tab.designKey === tabMenu.id)?.path
     : tabMenuTab && !tabMenuTab.kind ? tabMenuTab.path : ''
   const menuDesign = parents[tabMenu?.id]?.srw ? parents[tabMenu.id] : parents[menuScope]?.srw ? parents[menuScope] : null
+  const menuDesignFile = tabMenu?.designHeader && menuDesign && tabs.find(t => t.designKey === menuDesign.id)
   const resetDesign = parent => {
     setTabMenu(null)
     const { tabs: panels, layout } = defaultSrwPanels(parent.id, [makeGid(), makeGid()], { ...designLayout(), hasLayout: parent.srw.hasLayout, isSrd: parent.srw.isSrd, isSrm: parent.srw.isSrm })
@@ -4636,6 +5315,8 @@ export function VscodeWindow({ toolHistory, replaySearch,
   }
   const menuLayout = parents[menuScope]?.layout || visibleLayout
   const menuIds = tabMenuTab ? memberIds(menuLayout) : []
+  // 列表行上的右键只带 definition：标签/窗口操作（关闭全部、在新窗口打开…）和那一行无关，别塞进同一个菜单。
+  const definitionOnly = Boolean(tabMenu?.definition && !tabMenu.script && !tabMenu.relatedFile && !menuDesignFile)
   const tabMenuGroup = tabMenu ? groupById(menuLayout, tabGroupOf(menuLayout, tabMenu.id)) : null
   const groupAction = dest => {
     const id = tabMenu.id
@@ -4664,10 +5345,12 @@ export function VscodeWindow({ toolHistory, replaySearch,
   }, [])
   return h(ErrorDetailsContext.Provider, { value: setErrorDetails }, h('section', {
     className: `world-vscode-window${isActive ? ' is-active' : ''}${maximized ? ' is-max' : ''}${minimized ? ' is-min' : ''}${phone ? ' is-phone' : ''}`,
-    'data-world-vscode-key': windowKey,
+    'data-world-vscode-key': windowKey, 'data-world-directory-flow': picker?.directoryFlow || undefined,
     ref: shellRef,
     // 窗口自己也能拿焦点：没有打开文件时，点标题栏激活后键盘也有落点
     tabIndex: -1,
+    onPointerDownCapture: e => { if (!e.target.closest('[data-editor-navigation]')) cancelNavigation() },
+    onKeyDownCapture: e => { if (!e.altKey) cancelNavigation() },
     onPointerDown: activate,
     style: {
       // 保留还原矩形；最大化只切换壳的 CSS，不让整棵文件树继承一组新的尺寸变量。
@@ -4679,6 +5362,9 @@ export function VscodeWindow({ toolHistory, replaySearch,
     'aria-label': displayName ? `Visual Studio Code — ${displayName}` : 'Visual Studio Code',
   },
   !replaySearch && toolHistory,
+  pb && h(pb.DesignerLifetime, { parents }),
+  enabledPB && pbProject && h(pb.RunController, { rpc, project: pbProject, sessionId: session?.id, dirty, onRunViewer, show: () => showView('run'), runPbRef, compilePbdRef,
+    panel: sideView === 'run' && sidebarOpen ? runPanelNode : null }),
   h('header', {
     className: 'world-vscode-titlebar',
     onPointerDown: onDragStart, onPointerMove: onDragMove, onPointerUp: onDragEnd, onPointerCancel: onDragEnd,
@@ -4686,8 +5372,12 @@ export function VscodeWindow({ toolHistory, replaySearch,
     onDoubleClick: event => { if (!phone && !event.target.closest('button')) onToggleMaximize?.() },
   },
     h('div', { className: 'world-vscode-title' }, h(VscodeGlyph, { size: 16 }),
-      h('span', null, active ? `${baseName(active.path)} — ${displayName}` : `Visual Studio Code — ${displayName}`)),
+      h('span', null, titleTab ? `${baseName(titleTab.path)} — ${displayName}` : `Visual Studio Code — ${displayName}`)),
     h('div', { className: 'world-vscode-title-actions' },
+      ...[[-1,'后退','←',canGoBack], [1,'前进','→',navigation.forward]].map(([step,label,arrow,enabled]) => h('button', {
+        key:label, type:'button', className:'world-vscode-title-btn', 'data-editor-navigation':true, 'aria-label':label,
+        title:`${label} (Alt+${arrow})`, disabled:!enabled, onClick:() => void navigateRef.current(step),
+      },arrow)),
       !collectionMode && h('button', {
         type: 'button', className: 'world-vscode-title-btn', title: '打开文件夹 (Ctrl+Shift+O)',
         'aria-label': '打开文件夹', onClick: openPicker,
@@ -4792,7 +5482,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
             testRows.size > 0 && h('section', { className: 'world-vscode-pb-panel', 'aria-label': '文件内单元测试' },
               h('strong', null, baseName(active.path)), testHint && h('small', { role: 'status' }, testHint), testButton(),
               [...testRows].map(([line, target]) => h('div', { key: line }, testButton(target), h('small', null, ` · L${line}`)))),
-            pbProject && h(PbRunPanel, { key: pbProject.id, project: pbProject, job: pbJob }))
+            pbProject && h('div', { ref: setRunPanelNode }))
           : sideView === 'git' ? gitPanel()
           : sideView === 'search' ? searchPanel()
             : h('div', { className: 'world-vscode-explorer-list' },
@@ -4802,11 +5492,11 @@ export function VscodeWindow({ toolHistory, replaySearch,
                   type: 'button', className: `world-vscode-root${open ? ' is-open' : ''}`,
                   'aria-expanded': open, title: collectionMode ? displayName : root,
                   onClick: () => root ? toggleDir(root) : openPicker(),
-                  onContextMenu: collectionMode || !root ? undefined : event => openFileMenu(event, root),
+                  onContextMenu: collectionMode || !root ? undefined : event => openFileMenu(event, root, true),
                 }, h(Twist, { open }), h(FolderIcon, { open }),
                 h('span', { className: 'world-vscode-root-name' }, collectionMode ? displayName.toUpperCase() : baseName(root))),
                 open && h(ExplorerRows, { treeRoot: root, collectionMode, tree, expanded, selected: designOwner?.path ?? active?.path, gitStates,
-                  pbLibraries: root === rootPath ? pbLibraries : EMPTY_LIBRARIES,
+                  otherFiles: root === rootPath && !!otherDirectory, pbLibraries: root === rootPath ? pbLibraries : EMPTY_LIBRARIES,
                   application: root === rootPath ? pbProject?.application : null, actions: explorerActions }),
                 note && h('div', { className: 'world-vscode-file-note', role: 'status' }, note))
               }),
@@ -4816,9 +5506,20 @@ export function VscodeWindow({ toolHistory, replaySearch,
                 onCopied: copied => copied ? flashNotice('错误原文已复制') : setErrorDetails({ text: error, trigger: document.activeElement }),
               }),
               !rootPath && !collectionMode && !error && h('div', { className: 'world-vscode-file-note' }, '尚未选择文件夹'),
-              pluginRootItems.length && !collectionMode ? h('div', { className: 'world-vscode-roots' },
-                h('div', { className: 'world-vscode-roots-head' }, '插件位置'),
-                pluginRootItems.map(item => h(React.Fragment, { key: item.id }, h('button', {
+              rootPath && h(FileCategories, {
+                key: rootPath, storageKey: workspaceStorageKey('file-categories', rootPath), actions: explorerActions,
+                FolderIcon, FileIcon, Twist, AddIcon: StageIcon, baseName, samePath: sameFolder,
+              }),
+              !collectionMode && pbProject && enabledPB?.ProjectPackages && h(enabledPB.ProjectPackages, {
+                key: `${session?.id}:${pbProject.id}`, rpc, sessionId: session?.id, project: pbProject, onChanged: packagesChanged, onOpenObject: openDraftObject,
+                FolderIcon, FileIcon, RefreshIcon, AddIcon: StageIcon,
+              }),
+              !collectionMode && (pluginRoots || pluginRootItems.length) ? h('div', { className: 'world-vscode-roots' },
+                h('div', { className: 'world-vscode-roots-head' }, '插件位置', enabledPB && h('button', {
+                  type: 'button', className: 'world-vscode-sidebar-act', title: '新增 PB 工程', 'aria-label': '新增 PB 工程',
+                  disabled: Boolean(pendingProject), onClick: () => openPicker('project'),
+                }, h(StageIcon))),
+                pluginRootItems.map(item => pluginRootRow(item, h('button', {
                   type: 'button',
                   className: `world-vscode-root-entry is-${item.kind}${item.disabled ? ' is-disabled' : ''}${!item.disabled && item.path === rootPath ? ' is-current' : ''}`,
                   title: item.disabled ? `${item.title || '当前不可用'} · ${nativePath(item.path)}` : nativePath(item.path),
@@ -4827,7 +5528,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
                 },
                 h('span', { className: `world-vscode-root-icon is-${item.kind}` }, h(FolderIcon, { open: false })),
                 h('span', { className: 'world-vscode-file-name' }, item.label),
-                h('span', { className: 'world-vscode-root-note' }, item.note)), detailsButton(item.error)))) : null),
+                h('span', { className: 'world-vscode-root-note' }, item.note))))) : null),
         h('div', {
           className: 'world-vscode-sidebar-resize', role: 'separator', 'aria-label': '调整侧栏宽度', title: '拖动调整宽度，双击复位',
           onPointerDown: event => {
@@ -4883,13 +5584,20 @@ export function VscodeWindow({ toolHistory, replaySearch,
           const parent = parents[id]
           if (!parent) return null
           const panes = (body, labelFor) => h('div', { className: `world-vscode-panes is-split${parent.srw ? ' world-srw-panes' : ''}`, 'data-parent-content': id,
+            onKeyDown: parent.srw ? onMemberCopyKey : undefined,
             onContextMenu: parent.srw ? e => openDesignMenu(e, parent) : undefined }, h(PaneLayout, {
             scope: id, layout: parent.layout, mounts: paneMounts, surface: surfaceFor, active: parent.active, preview: paneDrop, nested: body,
-            strip: entry => renderStrip(entry, labelFor), onRatio: (path, ratio) => changeLayout(id, layout => setPaneRatio(layout, path, ratio)),
+            strip: entry => renderStrip(entry, labelFor, parent.srw && parent), onRatio: (path, ratio) => changeLayout(id, layout => setPaneRatio(layout, path, ratio)),
             // 双击分隔条：根层回到「按当前宽度算出的默认比例」，用户自己拖出来的子层回 50:50
             onReset: path => changeLayout(id, layout => setPaneRatio(layout, path, path.length ? .5 : designLayout().ratio)),
           }), id === findParent?.id ? findBar : null)
-          if (parent.srw) return h(SrwDesigner, { key: id, parent, wrap, applicationFor,
+          if (parent.srw) return h(SrwDesigner, { key: id, parent, rpc, projects:pluginRoots?.projects, project:pbProject, wrap, readIndex, onShowChange: setGutterDetails, applicationFor, previewCall,
+            onScriptPosition: (place, jump, ticket) => {
+              if (activeIdRef.current !== `${id}:script`) return
+              navigation.finish(ticket)
+              recordPosition({...place, path:parent.srw.path, root:designOwner?.root},jump && !ticket)
+            },
+            onRelatedFileMenu: (event, filename, label) => relatedFileMenu(event, parent, filename, label),
             memberJump: reveal?.design && reveal.tab === designOwner?.id && designOwner?.designKey === id ? reveal : null,
             finishJump: (view, error) => finishPainterJump(parent, view, error), activeId: isActive && !minimized ? activeId : null, render: panes, onDirty: () => designDirtyChanged(parent.srw), openView: view => openDesignView(parent, view) })
           // 组里最后一个文件被设计视图接管后会留下一个空组：说清楚它还在、怎么用，别点开一片空白。
@@ -4912,8 +5620,10 @@ export function VscodeWindow({ toolHistory, replaySearch,
         const testProps = rows?.size ? {testRows: rows, runTest: target => runTest(target, tab),
           testsDisabled: Boolean(isDirty(tab) || tab.stale || batchStarting || batchRun?.running)} : null
         return h(TabSurface, {key: `source:${tab.id}`, manager: paneMounts, id: `source:${tab.id}`},
-          codeView(tab) ? h(LargeSource, { tab, locked: isLocked(tab), ...testProps, publishTests, visible: visibleSet.has(tab.id), phone, wrap, handles: largeHandles,
+          codeView(tab) ? h(LargeSource, { tab, readIndex, onShowChange: setGutterDetails, locked: isLocked(tab), ...testProps, publishTests, visible: visibleSet.has(tab.id), phone, wrap, handles: largeHandles,
             onActivate: () => setActiveId(tab.id), onCaret: (line, column) => {
+              if (tab.id === activeIdRef.current && !tab.openAsDesign)
+                recordPosition({path:tab.path, root:tab.root, line:line+1, column}, sourceJump.current)
               setCaretLine(line); setCaretColumn(column)
               const handle = largeHandles.current.get(tab.id)
               if (handle?.context) {
@@ -4930,7 +5640,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
               if (!target || target.edited) return current
               return current.map(item => item.id === tab.id ? { ...item, edited: true, pinned: true } : item)
             }),
-          }) : h(SplitSource, { tab, ...testProps, onFold: foldSource, phone, wrap, bookmarks: bookmarks.current, active: activeId === tab.id, inputRef: textareaRef,
+          }) : h(SplitSource, { tab, readIndex, onShowChange: setGutterDetails, ...testProps, onFold: foldSource, phone, wrap, bookmarks: bookmarks.current, active: activeId === tab.id, inputRef: textareaRef,
             onFocus: () => setActiveId(tab.id),
             onCaret: syncCaret,
             onChange: change => { setTabs(current => current.map(item => item.id === tab.id ? applyNativeEdit(item, change) : item)); setNotice('') },
@@ -4984,25 +5694,25 @@ export function VscodeWindow({ toolHistory, replaySearch,
               },
             })
             : null,
-          h('div', { className: 'world-vscode-gutter', 'aria-hidden': !folds?.size && !(activeTestGutter.size && !phone) },
+          h('div', { className: 'world-vscode-gutter', 'aria-hidden': !changes.length && !folds?.size && !(activeTestGutter.size && !phone) },
             tops
               ? h('div', { className: 'world-vscode-gutter-rows is-absolute' },
-                wrapLines.map(index => h('div', {
+                wrapLines.map(index => nativeGutterRow(changes, index + 1, {
                   key: index,
                   className: `world-vscode-gutter-row is-absolute${index === caretLine ? ' is-active' : ''}`,
                   // 折行的行各自顶边不同：逐条绝对定位，数字仍然贴在各自第一行视觉行上
                   style: { top: `${tops[index] - scrollTop}px`, height: `${tops[index + 1] - tops[index]}px` },
-                }, gutterLabel(index + 1))))
+                }, gutterLabel(index + 1), setGutterDetails)))
               // 折行但还没量到（刚切文件那一帧）：槽留着、不画数字，正文就不会左右跳一下
               : wrap
                 ? null
                 : h('div', {
                   className: 'world-vscode-gutter-rows',
                   style: { transform: `translateY(${gutterOffset}px)` },
-                }, gutterRows.map(number => h('div', {
+                }, gutterRows.map(number => nativeGutterRow(changes, number, {
                   key: number,
                   className: `world-vscode-gutter-row${number === caretLine + 1 ? ' is-active' : ''}`,
-                }, gutterLabel(number))))),
+                }, gutterLabel(number), setGutterDetails)))),
           // 折行时得有个不可见的镜像层来量「每行折成几行」（见上面的测量 effect）
           wrap ? h('div', { ref: measureRef, className: 'world-vscode-measure', 'aria-hidden': true }) : null,
           highlightReady
@@ -5023,6 +5733,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
             className: `world-vscode-textarea${highlightReady && highlighted ? ' is-highlight' : ''}${wrap ? ' is-wrap' : ''}`,
             'aria-label': `编辑 ${baseName(active.path)}`,
             readOnly: isLocked(active),
+            'data-line-comment': isLocked(active) ? undefined : commentPrefixOf(language),
             spellCheck: false, wrap: wrap ? 'soft' : 'off', defaultValue: active.draft,
             onScroll: onEditorScroll,
             // 组字期间退回原生文字（高亮层同时让位），否则中文候选串是透明的
@@ -5048,7 +5759,7 @@ export function VscodeWindow({ toolHistory, replaySearch,
               const input = event.currentTarget
               if (event.key === 'Tab') {
                 event.preventDefault()
-                indentSelection(input, event.shiftKey)
+                indentSelection(input, active, event.shiftKey)
                 syncCaret(input)
                 setNotice('')
               } else if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.altKey) {
@@ -5056,19 +5767,13 @@ export function VscodeWindow({ toolHistory, replaySearch,
                 autoIndent(input)
                 syncCaret(input)
                 setNotice('')
-                // Alt+↑ / Alt+↓ 移动行，Shift+Alt+↓ 复制行；Ctrl+/ 切换行注释（都是 VSCode 的键位）
+                // Alt+↑ / Alt+↓ 移动行，Shift+Alt+↓ 复制行
               } else if (event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing
                 && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
                 event.preventDefault()
                 applyLineEdit(input, event.shiftKey
                   ? duplicateLineBlock(input.value, input.selectionStart, input.selectionEnd)
                   : moveLineBlock(input.value, input.selectionStart, input.selectionEnd, event.key === 'ArrowUp' ? -1 : 1))
-                syncCaret(input)
-                setNotice('')
-              } else if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key === '/') {
-                event.preventDefault()
-                applyLineEdit(input, toggleCommentBlock(input.value, input.selectionStart, input.selectionEnd,
-                  commentPrefixOf(languageOf(active.path))))
                 syncCaret(input)
                 setNotice('')
               }
@@ -5201,27 +5906,53 @@ export function VscodeWindow({ toolHistory, replaySearch,
     onClick: openChatTab,
   }, h(ChatIcon), h('span', null, '对话')) : null,
   picker ? pickerDialog() : null,
+  picker?.directoryFlow && workspaceDirectoryDialog(),
+  importLibrary && enabledPB?.ImportSourceDialog && pbProject && sameFolder(dirName(importLibrary),pbProject.root) && h(enabledPB.ImportSourceDialog, {
+    key:`${session?.id}:${importLibrary}`, rpc, sessionId:session?.id, root:pbProject.root, library:baseName(importLibrary),
+    isDirty:name=>tabsRef.current.some(t=>sameFolder(t.path,joinPath(importLibrary,name)) && isDirty(t)),
+    onClose:()=>setImportLibrary(null), onDone:name=>{
+      setImportLibrary(null); objectIndex?.clear(); callables?.clear()
+      dirReads.current.get(importLibrary)?.controller.abort(); dirReads.current.delete(importLibrary)
+      setExpanded(current=>new Set([...current,importLibrary])); void loadDir(importLibrary)
+      void baseline.refresh(); flashNotice(`已导入 ${baseName(importLibrary)} / ${name}`)
+    },
+  }),
   quickOpen ? h(QuickOpen, { key: `${session?.id}:${rootPath}`, rpc, sessionId: session?.id, root: rootPath,
-    cardRef: pickerCardRef, onClose: () => setQuickOpen(false),
-    currentPath: designOwner?.path || (findAvailable ? active.path : null),
+    cardRef: pickerCardRef, onClose: () => setQuickOpen(null), recentFiles: quickOpen.files,
+    currentLabel: quickOpen.localEditor?.label || (findAvailable ? baseName(active.path) : ''), localEditor: quickOpen.localEditor,
     onOpen: async (file, position) => {
-      setQuickOpen(false)
-      const path = file ? absolutePath(file) : designOwner?.path || active?.path
+      setQuickOpen(null)
+      const path = file ? file.target || absolutePath(file.path) : active?.path
       if (!path) return
       if (!position) { await openFile(path, true); return }
       if (isDocumentPreviewPath(path)) { setError('此文件使用文档预览，不支持按源码行号跳转。'); return }
-      // A local jump stays in this exact pane/draft. SRW design views use their backing source.
-      if ((file || designOwner) && !await openFile(path, true, undefined, undefined, 'source')) return
-      setReveal({ path, ...position, nonce: ++revealSeq.current })
+      if (file) await openPosition(path,undefined,'source',position)
+      else setReveal({ path, ...position, nonce: ++revealSeq.current })
     } }) : null,
-  tabMenu && tabMenuTab && (!tabMenu.script || tabMenu.objectIndex === objectIndex) ? h('div', {
-    ref: tabMenuRef, className: 'world-context-menu world-vscode-menu world-vscode-tab-menu', role: 'menu',
-    style: { left: tabMenu.x, top: tabMenu.y },
+  tabMenu && tabMenuTab && (!tabMenu.objectIndex || tabMenu.objectIndex === objectIndex) ? h('div', {
+    key: tabMenu.script ? 'script-menu' : 'tab-menu', ref: tabMenuRef, className: 'world-context-menu world-vscode-menu world-vscode-tab-menu', role: 'menu',
+    style: tabMenu.script || tabMenu.relatedFile ? {position:'absolute', boxSizing:'border-box', overflowY:'auto'} : { left: tabMenu.x, top: tabMenu.y },
     onPointerDown: event => event.stopPropagation(),
     onContextMenu: event => event.preventDefault(),
   },
   h('div', { className: 'world-context-title', title: tabMenuTab.path }, baseName(tabMenuTab.path)),
-  tabMenu.script?.actions ? tabMenu.script.actions.map(([label, enabled, run]) => h('button', {
+  tabMenu.definition && h('button',{type:'button',role:'menuitem',autoFocus: definitionOnly, onClick:()=>{
+    setTabMenu(null); void copyMemberDefinition(tabMenu.definition)
+  }},'复制定义'),
+  menuDesignFile && ['复制完整路径', '复制相对路径'].map((label, index) => h('button', {
+    key: label, type: 'button', role: 'menuitem', onClick: () => {
+      setTabMenu(null); void copyFilePath(menuDesignFile.path, index === 1, menuDesignFile.root || explorerRootFor(menuDesignFile.path))
+    },
+  }, label)),
+  tabMenu.relatedFile && (tabMenu.matches?.length ? tabMenu.matches : [null]).map(path => h('button', {
+    key: path || 'pending', type: 'button', role: 'menuitem', disabled: !path, title: path || tabMenu.relatedFile.filename,
+    onClick: () => {
+      setTabMenu(null)
+      const root = tabMenu.relatedFile.root
+      void openFile(joinPath(root, path), true, undefined, root, 'design')
+    },
+  }, `打开 ${tabMenu.relatedFile.label} · ${path && tabMenu.matches.length > 1 ? path : tabMenu.relatedFile.filename}`)),
+  definitionOnly ? null : tabMenu.script?.actions ? tabMenu.script.actions.map(([label, enabled, run]) => h('button', {
     key: label, type: 'button', role: 'menuitem', disabled: !enabled, onClick: async () => {
       setTabMenu(null)
       try { await tabMenu.script.run(run) } catch (error) { setError(error.message) }
@@ -5265,15 +5996,18 @@ export function VscodeWindow({ toolHistory, replaySearch,
     }, `移入${parent.path}`)),
     menuScope && h('button', { key: 'out', type: 'button', role: 'menuitem', onClick: () => groupAction(undefined) }, '移出父标签组'),
   ]),
+  tabMenu.script?.ownActions?.map(({label, title, run}) => h('button', {key:label, type:'button', role:'menuitem', title,
+    onClick:() => { tabMenu.script.rememberPosition?.(); setTabMenu(null); run() },
+  }, label)),
   tabMenu.objectNote && h('div', { className: 'world-context-note' }, tabMenu.objectNote),
-  tabMenu.matches?.map(path => h('button', { key: path, type: 'button', role: 'menuitem', title: path, style: { overflowWrap: 'anywhere' },
+  !tabMenu.relatedFile && tabMenu.matches?.map(path => h('button', { key: path, type: 'button', role: 'menuitem', title: path, style: { overflowWrap: 'anywhere' },
     onClick: async () => {
+      tabMenu.script.rememberPosition?.()
       setTabMenu(null)
       const target = joinPath(rootPath, path)
       if (!tabMenu.scope) { void openFile(target, true); return }
       const design = painterPath(target)
-      const opened = await openFile(target, true, undefined, undefined, design ? 'design' : 'source')
-      if (opened) setReveal({path:target, tab:opened.id, design, scope:tabMenu.scope, member:tabMenu.script.word, nonce:++revealSeq.current})
+      await openPosition(target,undefined,design ? 'design' : 'source',{design, scope:tabMenu.scope, member:tabMenu.script.word})
     },
   }, `打开 ${tabMenu.scope ? `${tabMenu.scope}.${tabMenu.script.word}` : baseName(path).replace(/\.[^.]+$/, '')}${tabMenu.matches.length > 1 ? `（${path}）` : ''}`))) : null,
   // 菜单留在窗口里：portal 到 body 会被 world 的 inert 逻辑锁住（host 窗口关闭时），
@@ -5296,15 +6030,27 @@ export function VscodeWindow({ toolHistory, replaySearch,
     !fileMenu.gitStaged ? h('button', { type: 'button', role: 'menuitem', disabled: Boolean(gitOp || fileMenu.gitFile.conflicted),
       onClick: () => { const file = fileMenu.gitFile; setFileMenu(null); void discardGitFiles([file]) } }, '放弃更改') : null,
   ) : h(React.Fragment, null,
+  projectPblMenu && enabledPB.ImportSourceDialog && h('button',{type:'button',role:'menuitem',onClick:()=>{
+    setImportLibrary(fileMenu.path); setFileMenu(null)
+  }},'导入源代码'),
+  compilePbdRef.current && projectPblMenu &&
+    h('button', {type:'button', role:'menuitem', onClick:() => {
+      setFileMenu(null); void compilePbdRef.current?.(baseName(fileMenu.path))
+    }}, '编译成PBD'),
   isBatchPath(fileMenu.path) ? h('button', {
     type: 'button', role: 'menuitem', autoFocus: true,
     disabled: batchStarting, 'aria-busy': batchStarting,
     onClick: () => { setFileMenu(null); void runBatch(fileMenu.path) },
   }, '运行批处理') : null,
   h('button', {
-    type: 'button', role: 'menuitem', autoFocus: !isBatchPath(fileMenu.path),
-    onClick: () => void revealInExplorer(fileMenu.path),
-  }, 'Reveal in Explorer'),
+    type: 'button', role: 'menuitem', disabled: !localFiles,
+    title: localFiles ? undefined : '仅本机 DSH 桌面可用；网页不能打开访问设备的文件管理器。',
+    onClick: () => void fileAction('reveal',fileMenu.path),
+  }, localFiles === 'darwin' ? '在 Finder 中显示' : localFiles === 'win32' ? '在资源管理器中显示' : '在文件管理器中显示'),
+  !fileMenu.directory && h('button', { type:'button', role:'menuitem', disabled:!localFiles,
+    title: localFiles ? '复制文件本身' : '网页不能向系统剪贴板写入可粘贴文件，请使用下载文件。',
+    onClick: () => void fileAction('copy',fileMenu.path) }, '复制'),
+  !fileMenu.directory && !localFiles && h('button', {type:'button', role:'menuitem', onClick:()=>void fileAction('download',fileMenu.path)}, '下载文件'),
   !collectionMode && h('button', {
     type: 'button', role: 'menuitem',
     onClick: () => void copyFilePath(fileMenu.path, true),
@@ -5313,5 +6059,6 @@ export function VscodeWindow({ toolHistory, replaySearch,
     type: 'button', role: 'menuitem',
     onClick: () => void copyFilePath(fileMenu.path, false),
   }, '复制绝对路径'))) : null,
+  gutterDetails && h(GutterDiffDialog, { baseline:temporaryGit, details: gutterDetails, onClose: () => setGutterDetails(null) }),
   errorDetails && h(ErrorDetailsDialog, { details: errorDetails, onClose: () => setErrorDetails(null) })))
 }

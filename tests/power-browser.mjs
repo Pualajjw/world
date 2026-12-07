@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 
 /**
- * 开始菜单右下角的电源：先探活（桌面版才给点），再确认，再让宿主去关机 / 重启。
+ * 开始菜单右下角的电源：先探活（支持的宿主才给点），再确认，再让宿主去关机 / 重启。
  * 这里不打桩「真的关掉自己」，只断言按钮、菜单、确认与 RPC 的顺序。
  */
 export async function checkPowerMenu(browser, bundleText) {
@@ -9,11 +9,13 @@ export async function checkPowerMenu(browser, bundleText) {
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   const calls = []
+  let linux = false
   try {
     await page.exposeBinding('__worldDesktopCall', () => ({ ok: true }))
     await page.exposeBinding('__worldBrainCall', () => ({ sessionId: 'session-1', setupRequired: false }))
     await page.exposeBinding('__worldPowerCall', (_source, operation) => {
       calls.push(operation)
+      if (linux && operation === 'probe') return { supported:true, target:'linux-web', name:'DSH Web 服务' }
       if (operation === 'probe') return { supported: true, appPid: 4242, exe: 'C:\\Apps\\DeepSeek Harness.exe', name: 'DeepSeek Harness.exe' }
       return { action: operation, appPid: 4242 }
     })
@@ -63,6 +65,18 @@ export async function checkPowerMenu(browser, bundleText) {
     await page.waitForFunction(() => document.querySelectorAll('[data-world-search-result]').length > 0)
     assert.deepEqual(await page.locator('[data-world-search-result]')
       .evaluateAll(nodes => nodes.map(node => node.dataset.worldSearchResult)), ['power:shutdown'])
+    linux = true
+    await page.locator('[data-world-search-result="power:shutdown"]').click()
+    await confirmCard.waitFor(); assert.equal(await confirmCard.locator('.world-confirm-title').textContent(), '关机 DSH Web 服务')
+    assert.match(await confirmCard.textContent(), /不会关闭 Linux 主机/u)
+    await confirmCard.locator('[data-role="cancel"]').click()
+    assert.deepEqual(calls, ['probe','shutdown','probe'], 'Linux 取消只读探测，不发送停止请求')
+    await page.locator('.world-start-button').click(); await power.click()
+    await page.locator('[data-world-power-menu] [data-role="restart"]').click()
+    await confirmCard.waitFor(); assert.equal(await confirmCard.locator('.world-confirm-title').textContent(), '重启 DSH Web 服务')
+    await confirmCard.locator('[data-role="confirm"]').click()
+    await page.waitForFunction(() => document.querySelector('.world-toast')?.textContent.includes('正在重启'))
+    assert.deepEqual(calls, ['probe','shutdown','probe','probe','restart'])
     assert.deepEqual(nativeDialogs, [], '不再弹原生 confirm')
     assert.deepEqual(errors, [])
   } finally { await page.close() }

@@ -182,6 +182,16 @@ export function splitWithTab(layout, targetGid, tabId, edge, newGid) {
   return replaceGroup(pruned, targetGid, { axis, children })
 }
 
+/** Move an intact pane next to another leaf; its tabs, order and active view stay together. */
+export function movePane(layout, sourceGid, targetGid, edge) {
+  const source = groupById(layout, sourceGid), target = groupById(layout, targetGid)
+  if (!source || !target || source === target || !['left', 'right', 'top', 'bottom'].includes(edge)) return layout
+  return replaceGroup(removeGroup(layout, sourceGid), targetGid, {
+    axis: edge === 'left' || edge === 'right' ? 'row' : 'column',
+    children: edge === 'left' || edge === 'top' ? [source, target] : [target, source],
+  })
+}
+
 /** 用新节点替换某个组。 */
 export function replaceGroup(layout, gid, next) {
   if (!layout) return next

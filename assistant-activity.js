@@ -1,4 +1,4 @@
-import { createSessionTranscript } from './session-transcript.js'
+import { createSessionTranscript, secretaryReportTicket } from './session-transcript.js'
 
 const idOf = value => value?.id || value?.session?.id || value?.header?.id
 const LABELS = {
@@ -75,7 +75,9 @@ export function createAssistantActivity(ctx, { brain, bridge, workbench, now = D
     else update('idle', workbench.getState().summary || '本轮工作已完成。', { running: false })
   }))
   offs.push(ctx.on('agent/inbox/claimed', ({ agent, message, turn }) => {
-    if (matches(agent) && message.source?.kind === 'user') transcript.claim(turn, message.source.rpcId)
+    if (!matches(agent)) return
+    if (message.source?.kind === 'user') transcript.claim(turn, message.source.rpcId)
+    else if (message.source?.kind === 'world-secretary-report') transcript.claim(turn, secretaryReportTicket(message.source))
   }))
   offs.push(ctx.on('session/event', (session, event) => {
     if (!matches(session)) return

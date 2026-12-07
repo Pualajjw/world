@@ -1079,7 +1079,7 @@ export function TerminalWindow({ toolHistory,
    * 而不是往输入框里塞按键序列——塞文本会改掉正在敲的那一行。
    */
   const shortcut = (label, title, action) => h('button', {
-    type: 'button', className: 'world-term-key', title, 'aria-label': title,
+    type: 'button', className: label === '↑' || label === '↓' ? 'world-term-key world-icon-button' : 'world-term-key', title, 'aria-label': title,
     // 按下时别把焦点从输入框抢走：软键盘一收，整屏会跟着跳一下，还得再点回来才能继续打
     onPointerDown: event => event.preventDefault(),
     onClick: () => {

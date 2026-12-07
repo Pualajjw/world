@@ -41,6 +41,7 @@ export async function checkConfirmDialog(browser, bundleText, shotsDirectory) {
       return {
         role: button.dataset.role, width: Math.round(rect.width), height: Math.round(rect.height),
         background: computed.backgroundColor, color: computed.color,
+        border: computed.borderTopWidth, radius: computed.borderRadius,
       }
     })
     return {
@@ -63,7 +64,7 @@ export async function checkConfirmDialog(browser, bundleText, shotsDirectory) {
     await page.waitForFunction(() => document.body.dataset.worldWindow === 'closed')
     assert.equal(await page.locator('[data-world-confirm]').count(), 0, '平时没有确认框')
 
-    // ── 危险动作：红色主按钮、初始焦点在「取消」 ──────────────────────────
+    // ── 危险动作：警示文字、初始焦点在「取消」 ──────────────────────────
     await open({ title: '从桌面移除', message: '移走「docs」的桌面图标？', detail: '只移除桌面记录，磁盘上的文件不会删除。',
       confirmLabel: '移除', danger: true })
     await card().waitFor()
@@ -79,7 +80,9 @@ export async function checkConfirmDialog(browser, bundleText, shotsDirectory) {
     // 桌面区 = 顶部标题栏 40 + 任务栏 48，卡片要落在中间而不是整屏中间。
     assert.ok(Math.abs(danger.centerY - (40 + (800 - 40 - 48) / 2)) <= 1, `垂直居中于桌面区（实际 ${danger.centerY}）`)
     assert.deepEqual(danger.buttons.map(button => [button.role, button.height]), [['cancel', 32], ['confirm', 32]])
-    assert.equal(danger.buttons[1].background, 'rgb(196, 43, 28)', '危险动作主按钮是关窗口那颗红')
+    assert.ok(danger.buttons.every(button => button.border === '1px' && button.radius === '3px'))
+    assert.equal(danger.buttons[1].background, danger.buttons[0].background)
+    assert.equal(danger.buttons[1].color, 'rgb(179, 38, 30)', '危险动作使用警示文字')
     assert.equal(await page.evaluate(() => document.activeElement?.dataset?.role), 'cancel', '危险动作默认停在取消上')
     assert.equal(await page.locator('.world-confirm-detail').textContent(), '只移除桌面记录，磁盘上的文件不会删除。')
     await shot('confirm-danger-desktop')
@@ -103,7 +106,7 @@ export async function checkConfirmDialog(browser, bundleText, shotsDirectory) {
     await card().waitFor()
     const plain = await geometry()
     assert.equal(await page.evaluate(() => document.activeElement?.dataset?.role), 'confirm', '普通确认默认停在确定上')
-    assert.notEqual(plain.buttons[1].background, 'rgb(196, 43, 28)', '非危险动作不用红色')
+    assert.equal(plain.buttons[1].color, plain.buttons[0].color)
     await page.keyboard.press('Enter')
     assert.equal(await answer(), true, '回车返回 true')
     await page.waitForFunction(() => document.querySelector('[data-world-confirm]') === null)

@@ -3,6 +3,7 @@ import { unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
+import { createLinuxWebPower } from './liunx/power/web-power.js'
 
 const fail = (message, code = 'WORLD_POWER') => { throw Object.assign(new Error(message), { code }) }
 
@@ -23,11 +24,13 @@ const fail = (message, code = 'WORLD_POWER') => { throw Object.assign(new Error(
 export function createWorldPower({
   platform = process.platform, electron = process.versions.electron, parentPid = process.ppid,
   execPath = process.execPath, tmp = tmpdir(), spawnProcess = spawn, writeText = writeFile, removeFile = unlink,
-  delayMs = 700,
+  delayMs = 700, linuxSocketPath,
 } = {}) {
+  if (platform === 'linux' && electron === undefined) return createLinuxWebPower({ socketPath: linuxSocketPath })
+
   /** 主程序身份：父进程是 Electron 主进程，execPath 就是那颗 exe（宿主用它在 node 模式下跑）。 */
   function resolveApp() {
-    if (platform !== 'win32') fail('只有 Windows 桌面版支持关机与重启。', 'WORLD_POWER_UNSUPPORTED')
+    if (platform !== 'win32') fail('当前平台不支持此电源操作。', 'WORLD_POWER_UNSUPPORTED')
     if (electron === undefined) fail('当前不是桌面版（命令行启动的 DSH），请直接关闭那个终端。', 'WORLD_POWER_UNSUPPORTED')
     if (!Number.isInteger(parentPid) || parentPid <= 0 || !execPath) fail('找不到 DSH 主程序进程。', 'WORLD_POWER_UNSUPPORTED')
     if (!/\.exe$/iu.test(execPath)) fail('找不到 DSH 主程序的可执行文件。', 'WORLD_POWER_UNSUPPORTED')

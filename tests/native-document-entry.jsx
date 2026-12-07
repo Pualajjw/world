@@ -10,6 +10,8 @@ import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import * as primitives from '@deepseek-ai/dsh-client-ui-primitives'
 import * as stores from '@deepseek-ai/dsh-client-store'
 import { apply as resourcesApply } from '@deepseek-ai/dsh-client-resources/client'
+import { vscodeExtensions } from '../vscode-extensions.js'
+import { powerBuilder } from '../world-vscode-pb/client-src.js'
 import { VscodeWindow } from '../vscode-app.js'
 import { DOCUMENT_SLOT, mirrorNativeDocuments } from '../native-document.js'
 import stylesheet from '../styles.css'
@@ -57,18 +59,28 @@ const remote = { workspaceFiles: {
 } }
 const rpc = { call: async (_base, method, payload) => {
   calls.push({ method, payload })
+  if (method === 'world-vscode-source/list' && payload.path?.endsWith('demo.exe.pbd')) return { ok: true, value: { path: payload.path,
+    entries: ['open #1.png', 'unknown.bin', 'w_main.srw'].map(name => ({ name, type: 'file' })) } }
   if (method === 'world-vscode-source/list') return { ok: true, value: { path: '/workspace', parent: '',
-    entries: ['notes.js', 'a.pdf', 'b.pdf', '报告 #1.doc', '报告.docx', 'budget.xls', 'budget.xlsx', 'slides.ppt', 'slides.pptx', 'broken.pdf'].map(name => ({ name, type: 'file' })) } }
-  if (method === 'world-vscode-source/open') return { ok: true, value: { path: payload.path, source: 'const value = 1\n', version: 'v1' } }
+    entries: [{name:'demo.exe.pbd', type:'directory'}, ...['notes.js', 'outside.png', 'packet.bin', 'denied.png', 'a.pdf', 'b.pdf', '报告 #1.doc', '报告.docx', 'budget.xls', 'budget.xlsx', 'slides.ppt', 'slides.pptx', 'broken.pdf'].map(name => ({ name, type: 'file' }))] } }
+  if (method === 'world-vscode-source/open') {
+    const name = payload.path.split('/').at(-1)
+    if (name === 'outside.png' || name === 'packet.bin') return { ok: false, error: { code:'FS_NOT_TEXT',
+      message: name === 'outside.png' ? '文件不是有效的 UTF-8 或 GBK 文本。' : '二进制文件不能当文本编辑。' } }
+    if (name === 'denied.png') return {ok:false, error:{code:'FS_SANDBOX_DENIED', message:'禁止读取测试文件'}}
+    return { ok: true, value: { path: payload.path, source: 'const value = 1\n', version: 'v1' } }
+  }
   if (method === 'world-vscode-git/status') return { ok: true, value: { repo: false, files: [] } }
   return { ok: false, error: { message: method } }
 } }
-let root, stopMirror
+let root, stopMirror, desktopHandle
 window.__worldNativeDocuments = {
+  open: (name, refresh = false) => desktopHandle.openFile({path: '/workspace/' + name, line:1, column:1, refresh}, AbortSignal.timeout(5000)),
   calls, references: () => refs.size,
   suspend: () => stopMirror(),
   resume: () => { stopMirror = mirrorNativeDocuments(ctx.slots) },
   async boot() {
+    ctx.effect(() => vscodeExtensions.register(powerBuilder))
     await ctx.plugin(SlotRegistry).await()
     ctx.slots.install(createSlotRenderer())
     ctx.slots.installScope('session', { current: constant(binding), bindingSource: () => constant(binding), renderArea: (_binding, props) => props.children })
@@ -90,7 +102,7 @@ window.__worldNativeDocuments = {
       return h(VscodeWindow, { session, sessions, SessionProvider, renderSlot, remote, rpc,
         rect: { x: 10, y: 9.5, w: 80, h: 80 }, windowKey: 'native-documents', rootPath: '/workspace',
         isActive: active, onActivate: () => setActive(true), onDirtyChange() {}, onClose() {}, onMinimize() {},
-        onResizeStart: () => () => {}, onDesktopRegister() {}, onDragStart() {}, onDragMove() {}, onDragEnd() {},
+        onResizeStart: () => () => {}, onDesktopRegister(_id, handle) { desktopHandle = handle }, onDragStart() {}, onDragMove() {}, onDragEnd() {},
       })
     }
     ctx.slots.register({ name: 'root', children: {

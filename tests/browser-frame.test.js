@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   BROWSER_WORKSPACE, MAX_ADDRESS_LENGTH, MAX_TABS, browserSearchUrl, createGuestAttributes, createLeasePool,
-  createTabStore, describeBrowserFailure, hostLabel, isBrowserAddressInput, parseBrowserAddress, resolveBrowserBridge,
+  createTabStore, describeBrowserFailure, hostLabel, isBrowserAddressInput, noVncSocketUrl, parseBrowserAddress, resolveBrowserBridge,
   resolveBrowserHomeInput,
 } from '../browser-frame.js'
 
@@ -214,4 +214,14 @@ test('createLeasePool: 无桥时不 acquire，release 的异常只记录不抛�
   assert.deepEqual(errors, ['release failed'])
   assert.equal(createLeasePool({}).size, 0)
   await assert.rejects(createLeasePool({}).acquire(), /unavailable/)
+})
+
+test('Web noVNC: preserve the gateway and encoded token; leave unrelated and custom URLs alone', () => {
+  const query = new URLSearchParams({token:'a+b/&?#='}).toString()
+  assert.equal(noVncSocketUrl(`http://192.0.2.1:6080/?${query}`).href, `ws://192.0.2.1:6080/websockify?${query}`)
+  assert.equal(noVncSocketUrl(`https://[::1]/vnc.html?${query}`).href, `wss://[::1]/websockify?${query}`)
+  for (const addr of ['https://example.com/', 'http://example.com:6080/other', 'file:///vnc.html',
+    'http://user@example.com:6080/', 'http://not;a;hostname:6080/']) assert.equal(noVncSocketUrl(addr + '?' + query), null)
+  for (const suffix of ['', '?token=', '?' + query + '&path=custom', '?' + query + '#settings'])
+    assert.equal(noVncSocketUrl('http://example.com:6080/' + suffix), null)
 })

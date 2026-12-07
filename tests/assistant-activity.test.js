@@ -166,3 +166,23 @@ test('the paused brake reaches every desktop while a running turn still reports 
   assert.equal(f.activity.getSnapshot().phase, 'thinking', 'pausing never hides what the current turn is doing')
   assert.equal(f.activity.getSnapshot().paused, true)
 })
+
+
+test('a secretary report updates its originating taskbar reply before the parent summarizes it', async t => {
+  const f = fixture(t); await f.activity.ready
+  const id = 'world-taskbar-first', text = text => [{type:'text', text}]
+  const claim = (turn, source) => f.emit('agent/inbox/claimed', {agent:f.agent, turn, message:{source}})
+  const assistant = (turn, value) => f.event('assistant/message', {turn,step:1,message:{content:text(value)}})
+  claim(1,{kind:'user',rpcId:id}); assistant(1,'已派单'); f.event('turn/end',{turn:1})
+  claim(2,{kind:'user',rpcId:'world-taskbar-second'}); assistant(2,'另一条留言'); f.event('turn/end',{turn:2})
+  const source = {kind:'world-secretary-report',taskbarRequestId:id}
+  f.event('user/message',{id:'r',source,content:text('核对完成')})
+  const latest = request => f.published.at(-1).messages.findLast(row => row.requestId === request)
+  assert.equal(latest(id).text,'核对完成'); assert.notEqual(latest(id).id,'assistant:1:1')
+  assert.equal(latest('world-taskbar-second').text,'另一条留言')
+  claim(3,source); assistant(3,'助手总结'); assert.equal(latest(id).text,'助手总结')
+  f.event('turn/end',{turn:3}); const before = f.activity.getSnapshot().messages
+  for (const other of [{kind:'world-secretary-report'}, {kind:'runtime-context',taskbarRequestId:id}])
+    f.event('user/message',{id:'other',source:other,content:text('不相关内容')})
+  assert.deepEqual(f.activity.getSnapshot().messages,before)
+})

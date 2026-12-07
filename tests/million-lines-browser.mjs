@@ -14,7 +14,10 @@ registerHooks({ resolve(name, context, next) { return modules[name] ? { url: pat
 const { Context } = await load('vendor/cordis/lib/index.js'), { default: LocalFs } = await load('packages/fs/fs-local/lib/index.js')
 const { FsError } = await load(modules['@deepseek-ai/dsh-fs'])
 const require = createRequire(join(root, '../workflow-studio/package.json')), { chromium } = require('playwright-core')
-const bundle = await require('esbuild').build({ absWorkingDir: root, entryPoints: ['tests/browser-entry.js'], bundle: true, format: 'iife',
+const bufferedProfile = process.argv.includes('--open-profile-buffered')
+const openProfile = (process.argv.includes('--open-profile') || bufferedProfile) ? await import('./editor-open-profile.mjs') : null
+if (openProfile && ['--memory','--phases'].some(flag => process.argv.includes(flag))) throw Error('Run --open-profile on a fresh editor without --memory or --phases')
+const bundle = await require('esbuild').build({ absWorkingDir: root, plugins: openProfile ? [openProfile.clientOpenProbes] : [], entryPoints: ['tests/browser-entry.js'], bundle: true, format: 'iife',
   platform: 'browser', target: 'es2022', write: false, define: { 'process.env.NODE_ENV': '"production"' },
   nodePaths: [join(root, '../workflow-studio/node_modules')], loader: { '.css': 'text' } })
 const out = join(root, 'tmp/performance'); await mkdir(out, { recursive: true })
@@ -82,7 +85,8 @@ try {
   await writeFile(join(dir, 'medium.txt'), Array.from({ length: 30000 }, (_, i) => `const value${i} = ${i}; // medium fixture`).join('\n'))
   await context.plugin(LocalFs, { cwd: dir })
   const session = { header: { cwd: dir } }
-  service = createVscodeSourceEditor({ fs: context.fs, sessions: { get: id => id === 'session-1' ? session : undefined }, get: () => undefined,
+  const createService = openProfile ? await openProfile.profiledSourceService() : createVscodeSourceEditor
+  service = createService({ fs: context.fs, sessions: { get: id => id === 'session-1' ? session : undefined }, get: () => undefined,
     // 保存要过沙箱策略：这个夹具直接给完全访问，和真实宿主的 danger-full-access 同义
     sandboxPolicy: { resolve: () => ({ mode: 'danger-full-access' }) } }, { FsError })
   browser = await chromium.launch({ executablePath: process.env.WORLD_BROWSER || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', headless: true })
@@ -97,12 +101,12 @@ try {
     console.log('File bytes:', value.source.length, 'real backend open ms:', Math.round(performance.now()-t))
     return {ok:true,value}
   }
-  const memory = process.argv.includes('--memory')
-  if (memory) {
+  const memory = process.argv.includes('--memory'), phases = process.argv.includes('--phases')
+  if (memory || phases) {
     // Do not inject 15 MB of evaluated JS per RPC: compiled Playwright binding replies
     // can stay in V8's script cache and contaminate a renderer retention test.
     await page.route('http://127.0.0.1/memory-file', async route => route.fulfill({json: await openDocument(null, route.request().postDataJSON())}))
-  } else await page.exposeBinding('__worldSourceOpen', openDocument)
+  } else if (!openProfile) await page.exposeBinding('__worldSourceOpen', openDocument)
   // 存盘走真实服务：可编辑的大文件必须真的落到磁盘上，不能只更新内存里的 mock
   await page.exposeBinding('__worldSourceSave', async (_source, params) => ({ ok: true, value: await service.call('save', params) }))
   await page.goto('http://127.0.0.1/million')
@@ -110,16 +114,22 @@ try {
     localStorage.setItem('dsh.world.apps','["vscode"]'); localStorage.setItem('dsh.world.vscode.folders',JSON.stringify([dir]))
     window.__worldDesktopCall = op => op === 'poll' ? new Promise(() => {}) : {}
   },dir)
-  if (memory) await page.evaluate(() => { window.__worldSourceOpen = params => fetch('/memory-file', {method:'POST', body:JSON.stringify(params)}).then(r => r.json()) })
+  if (memory || phases) await page.evaluate(() => { window.__worldSourceOpen = params => fetch('/memory-file', {method:'POST', body:JSON.stringify(params)}).then(r => r.json()) })
+  const hostStats = openProfile && await openProfile.bindProfileRead(page, openDocument, bufferedProfile ? {sessionId:'session-1',root:dir,path} : null)
   await page.addScriptTag({content:bundle.outputFiles[0].text})
   await page.locator('[data-world-icon-id="vscode"]').dblclick()
   const entry = page.getByRole('button',{name:'numbers.txt',exact:true}); await entry.waitFor()
+  if (phases) {
+    const { profileEditorPhases } = await import('./editor-phases-browser.mjs')
+    await profileEditorPhases(page, entry, (await stat(path)).size)
+  }
   if (memory) {
     const { checkEditorMemory } = await import('./editor-memory-browser.mjs')
     await checkEditorMemory(page, (await stat(path)).size); assert.deepEqual(errors, [])
   }
   const begin = performance.now(); console.log('Opening 2M lines ...')
-  await entry.dispatchEvent('click')
+  if (openProfile) await openProfile.timeFirstFrame(entry, hostStats)
+  else await entry.dispatchEvent('click')
   const large = page.locator('.world-vscode-large'), text = large.locator('.cm-scroller'), input = large.locator('.cm-content')
   await text.waitFor({ timeout: 90000 })
   const initial = await text.evaluate(async el => { await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); return { height:el.scrollHeight,clientHeight:el.clientHeight,clientWidth:el.clientWidth,lineHeight:parseFloat(getComputedStyle(el).lineHeight) } })

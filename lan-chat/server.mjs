@@ -45,7 +45,7 @@ const ENV_BROADCASTS = String(process.env.LAN_CHAT_BROADCASTS || '').trim()
 
 const STATIC = {
   '/': 'app.html', '/index.html': 'app.html', '/app.html': 'app.html',
-  '/app.css': 'app.css', '/app.js': 'app.js', '/markdown.js': 'markdown.js', '/prototype.html': 'prototype.html',
+  '/buttons.css': '../buttons.css', '/app.css': 'app.css', '/app.js': 'app.js', '/markdown.js': 'markdown.js', '/prototype.html': 'prototype.html',
 }
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' }
 
@@ -988,7 +988,7 @@ export function createLanChatServer(options = {}) {
           return sendJson(res, 415, { error: '需要 JSON 请求' })
         let body
         try { body = await readJson(req) } catch { return sendJson(res, 400, { error: '无效请求' }) }
-        return access.pair(body.token, port, res)
+        return access.pair(body.token, port, res, body.embedded === true)
           ? sendJson(res, 200, { ok: true }) : sendJson(res, 401, { error: '聊天授权已失效，请从 world 重新打开聊天' })
       }
       if (!access.authenticated(req, port)) return sendJson(res, 401, { error: '请从 world 或本机授权链接打开聊天' })

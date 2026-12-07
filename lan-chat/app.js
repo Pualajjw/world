@@ -354,7 +354,7 @@
     }
     return {
       start: function () {
-        var authorized = ownerToken ? post('/api/auth', { token: ownerToken }) : Promise.resolve()
+        var authorized = ownerToken ? post('/api/auth', { token: ownerToken, embedded: window.parent !== window }) : Promise.resolve()
         ownerToken = null
         return authorized.then(function () { return get('/api/state') }).then(function (data) {
           adopt(data)

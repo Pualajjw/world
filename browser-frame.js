@@ -60,6 +60,21 @@ export function parseBrowserAddress(input, applicationOrigin) {
   return { ok: false, reason: 'protocol' }
 }
 
+export const NOVNC_RELAY_PATH = '/api/world-novnc/socket'
+
+/** Only recognize standard token-authenticated noVNC links. Leave custom options to the original viewer. */
+export function noVncSocketUrl(address) {
+  let url
+  try { url = new URL(address) } catch { return null }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash
+    || !/^(?:[a-z0-9.-]+|\[[a-f0-9:.]+\])$/i.test(url.hostname)
+    || !(url.pathname === '/vnc.html' || (url.port === '6080' && url.pathname === '/'))
+    || !url.searchParams.get('token') || [...url.searchParams].length !== 1) return null
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  url.pathname = '/websockify'
+  return url
+}
+
 /** 地址栏在无法读取跨域 URL 时用的短标签，绝不读页面正文。 */
 export function hostLabel(url) {
   try { return new URL(url).hostname || '网页' } catch { return '网页' }

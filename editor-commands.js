@@ -1,6 +1,8 @@
+import { indentMore, indentLess } from '@codemirror/commands'
+import { indentUnit } from '@codemirror/language'
+
 /**
- * 编辑器行级命令：移动行、复制行、切换注释。
- * 全是纯函数：吃整段文本 + 选区，返回替换后的文本与新区选，方便单测、也不碰 DOM。
+ * 移动行和复制行使用文本偏移，缩进和注释通过编辑器事务更新选区与撤销记录。
  * 「行块」= 选区触及的整行（VSCode 也是这样：光标停在一行里就动整行）。
  */
 
@@ -62,36 +64,47 @@ export function duplicateLineBlock(value, start, end) {
   return edit(lines, start + shift, end + shift, at, at, `\n${block.join('\n')}`)
 }
 
-const indentOf = line => /^[ \t]*/u.exec(line)[0]
+export const sourceTabKey = {
+  key: 'Tab',
+  run(target) {
+    const { state, dispatch } = target
+    if (state.readOnly) return false
+    if (state.selection.ranges.some(range => !range.empty)) return indentMore(target)
+    dispatch(state.update(state.replaceSelection(state.facet(indentUnit)), { scrollIntoView: true, userEvent: 'input' }))
+    return true
+  },
+  shift: indentLess,
+}
 
-/**
- * Ctrl+/：把行块加注释或去掉注释。
- * 注释符写在缩进之后；判断「已注释」时忽略前导空白，全空的行不参与。
- * `prefix` 由语言决定（`//`、`#`、`--`…），没有注释符的语言直接返回 null。
- */
-export function toggleCommentBlock(value, start, end, prefix) {
-  if (!prefix) return null
-  const { lines, first, last } = pickLines(value, start, end)
+/** Only visit selected lines. Each edit changes one prefix so selection, folds and undo map through it. */
+export function commentLines({ state, dispatch }, prefix, mode) {
+  if (!prefix || state.readOnly) return false
   const targets = []
-  for (let index = first; index <= last; index++) if (lines[index].trim()) targets.push(index)
-  if (!targets.length) return null
-  const commented = targets.every(index => lines[index].slice(indentOf(lines[index]).length).startsWith(prefix))
-  const from = lineOffset(lines, first)
-  const to = lineOffset(lines, last) + lines[last].length
-  let cursorDelta = 0
-  for (const index of targets) {
-    const indent = indentOf(lines[index])
-    const body = lines[index].slice(indent.length)
-    if (commented) {
-      const stripped = body.slice(prefix.length).replace(/^ /u, '')
-      if (index === first) cursorDelta = -(body.length - stripped.length)
-      lines[index] = indent + stripped
-    } else {
-      if (index === first) cursorDelta = prefix.length + 1
-      lines[index] = `${indent}${prefix} ${body}`
+  let lastLine = 0
+  for (const range of state.selection.ranges) {
+    const first = state.doc.lineAt(range.from).number
+    const last = state.doc.lineAt(range.empty ? range.to : range.to - 1).number
+    for (let number = Math.max(first, lastLine + 1); number <= last; number++) {
+      const line = state.doc.line(number)
+      const indent = /^[ \t]*/u.exec(line.text)[0].length
+      if (!line.text.trim()) continue
+      const hasPrefix = line.text.startsWith(prefix, indent)
+      const length = hasPrefix ? prefix.length + Number(line.text[indent + prefix.length] === ' ') : 0
+      targets.push({ from: line.from + indent, length })
     }
+    lastLine = last
   }
-  return edit(lines, start + cursorDelta, end + cursorDelta, from, to, lines.slice(first, last + 1).join('\n'))
+  const remove = mode === 'remove' || (mode === 'toggle' && targets.every(row => row.length))
+  const edits = []
+  for (const { from, length } of targets) {
+    if (remove) {
+      if (length) edits.push({ from, to: from + length })
+    } else if (mode === 'toggle' || !length) edits.push({ from, insert: prefix + ' ' })
+  }
+  if (!edits.length) return false
+  const changes = state.changes(edits)
+  dispatch(state.update({ changes, selection: state.selection.map(changes, 1), userEvent: 'input.comment' }))
+  return true
 }
 
 /** 行注释符：只列能整行注释的语言，其余（json / css / html / markdown / batch）返回空串，命令直接不生效。 */

@@ -135,8 +135,19 @@ export async function checkBrowserWindow(browser, root, bundleText) {
       addressRadius: '13px', addressFont: '12px', addressBackground: 'rgb(241, 243, 245)',
       tabTopBorder: '2px rgb(59, 110, 246)', windowRadius: '8px', windowBorder: 'rgb(225, 230, 238)',
     })
+    const checkButtonBorders = async () => {
+      const captionsAndAdd = page.locator('.world-browser-window :is(.world-vscode-controls > button, .world-browser-tab-add)')
+      const borders = await captionsAndAdd.evaluateAll(nodes => nodes.map(node => getComputedStyle(node).borderTopColor))
+      assert.deepEqual(borders, Array(5).fill('rgba(0, 0, 0, 0)'), 'pin/minimize/maximize/close and + have no visible frame')
+      const go = page.locator('.world-browser-home-form button[type="submit"]')
+      assert.notEqual(await go.evaluate(node => getComputedStyle(node).borderTopColor), borders[0], 'labelled actions retain their border')
+      const add = await page.locator('.world-browser-tab-add').boundingBox()
+      assert.deepEqual([add.width, add.height], [28, 28], 'removing the visible frame keeps the + hit area')
+    }
+    await checkButtonBorders()
     await page.evaluate(() => document.body.setAttribute('data-ds-dark-theme', ''))
     await page.waitForFunction(() => document.body.dataset.worldTheme === 'dark')
+    await checkButtonBorders()
     const darkChrome = await page.evaluate(() => ({
       address: getComputedStyle(document.querySelector('.world-browser-address')).backgroundColor,
       accent: getComputedStyle(document.querySelector('.world-browser-tab.on')).borderTopColor,

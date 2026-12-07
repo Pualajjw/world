@@ -38,6 +38,32 @@ export function applyNativeEdit(tab, {value, caret, type, previous}) {
   return { ...tab, draft: value, pinned: true, editHistory: {text: value, state} }
 }
 
+function applyTransaction(node, tr) {
+  if (!tr.docChanged) return
+  const {scrollTop, scrollLeft} = node
+  // Apply all changed lines in one DOM edit. A command on one line never rewrites the whole textarea.
+  let start = tr.startState.doc.length, oldEnd = 0, newEnd = 0
+  tr.changes.iterChangedRanges((from, to, _fromB, toB) => {
+    start = Math.min(start, from)
+    oldEnd = to
+    newEnd = toB
+  })
+  node.setRangeText(tr.newDoc.sliceString(start, newEnd), start, oldEnd)
+  const s = tr.state.selection.main
+  node.setSelectionRange(s.from, s.to, s.anchor > s.head ? 'backward' : 'forward')
+  node.scrollTop = scrollTop
+  node.scrollLeft = scrollLeft
+  pending.set(node, {restored: tr.state})
+  node.dispatchEvent(new Event('input', {bubbles: true}))
+}
+
+export function nativeCommandTarget(node, tab) {
+  const state = historyFor(tab) || EditorState.create({doc: Text.of(node.value.split('\n')), extensions: onlyHistory})
+  const from = node.selectionStart, to = node.selectionEnd
+  const selection = node.selectionDirection === 'backward' ? {anchor: to, head: from} : {anchor: from, head: to}
+  return {state: state.update({selection}).state, dispatch: tr => applyTransaction(node, tr)}
+}
+
 export function bindSourceHistory(shell, tabFor) {
   const handler = e => {
     const node = e.target
@@ -49,14 +75,7 @@ export function bindSourceHistory(shell, tabFor) {
       const tab = tabFor(node.dataset.sourceTab), state = tab && historyFor(tab)
       if (!state) return
       e.preventDefault(); e.stopPropagation()
-      command({state, dispatch(tr) {
-        pending.set(node, {restored: tr.state})
-        // Use the native setter so React receives exactly one normal change event.
-        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(node, tr.state.doc.toString())
-        const s = tr.state.selection.main
-        node.setSelectionRange(s.from, s.to, s.anchor > s.head ? 'backward' : 'forward')
-        node.dispatchEvent(new Event('input', {bubbles: true}))
-      }})
+      command({state, dispatch: tr => applyTransaction(node, tr)})
     } else if (e.type === 'beforeinput') {
       const from = node.selectionStart, to = node.selectionEnd, back = node.selectionDirection === 'backward'
       pending.set(node, {from, anchor: back ? to : from, head: back ? from : to})

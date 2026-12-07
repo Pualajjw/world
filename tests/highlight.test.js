@@ -1,7 +1,9 @@
+import './pb-language-fixture.js'
 /** The tokenizer must never lose or reorder a single character: the editor paints its rows instead of the text. */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { highlight, createHighlighter, powerScriptLineTokens, languageOf, plainLines, syntaxLine } from '../highlight.js'
+import { highlight, createHighlighter, languageOf, plainLines, syntaxLine } from '../highlight.js'
+import { powerScriptLineTokens } from '../world-vscode-pb/powerscript.js'
 
 const SAMPLES = {
   powerbuilder: '$PBExportHeader$w_test.srw\n@w_test.srw.event open;\nString ls_text = "中文~"引号~""\n/* 块注释\n第二行 */\nIF IsNull(ls_text) THEN\nMessageBox("标题", ls_text, Information!)\nEND IF\n@end event\n',

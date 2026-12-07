@@ -16,13 +16,14 @@ test('client registers one shell overlay and cleans up its stylesheet', async ()
     createElement: tag => ({ tag, dataset: {}, textContent: '', remove() { this.removed = true } }),
     head: { append: element => appended.push(element) },
   }
-  runInNewContext(source, { window: { __ModuleLoader__: { load: value => { definition = value } } }, document, console })
+  runInNewContext(source, { window: { __ModuleLoader__: { load: value => { definition = value } } }, document, console, TextEncoder, TextDecoder })
   const client = definition.factory(name => {
     if (name === 'react') return { createElement() {}, createContext: () => ({}), memo: component => component, Component: class {} }
     if (name === 'react-dom') return { createPortal: children => children }
     assert.fail(`unexpected external module: ${name}`)
   })
   client.apply({
+    provide() { return () => {} },
     effect(effect) { const cleanup = effect(); if (cleanup) cleanups.push(cleanup) },
     slots: {
       inject(name, resolve) { slots.push({ name, resolve }) },
@@ -31,11 +32,12 @@ test('client registers one shell overlay and cleans up its stylesheet', async ()
   })
   assert.equal(Array.from(client.inject).join(','), 'slots,sessions,remote,remote.session,remote.workspaceFiles,connection,layout')
   assert.ok(!slots.some(slot => slot.name === 'settings.section'), 'World settings do not contribute a native DSH settings section')
-  assert.equal(slots.length, 4)
+  assert.equal(slots.length, 5)
   assert.equal(slots[0].name, 'shell.overlay')
   assert.equal(slots[1].name, 'world.assistant.conversation')
   assert.equal(slots[2].name, 'world.app.page')
-  assert.equal(slots[3].name, 'world.vscode.document')
+  assert.equal(slots[3].name, 'world.vscode.directoryFlow')
+  assert.equal(slots[4].name, 'world.vscode.document')
   slots[0].resolve()
   assert.equal(registrations.length, 1)
   assert.equal(registrations[0].options.id, 'world')
@@ -104,7 +106,7 @@ test('plugin catalog mirrors whole-page panels into a world-owned keyed slot', a
     createElement: () => ({ dataset: {}, textContent: '', remove() {} }),
     head: { append() {} },
   }
-  runInNewContext(source, { window: { __ModuleLoader__: { load: value => { definition = value } } }, document, console })
+  runInNewContext(source, { window: { __ModuleLoader__: { load: value => { definition = value } } }, document, console, TextEncoder, TextDecoder })
   const client = definition.factory(name => {
     if (name === 'react') return { createElement() {}, createContext: () => ({}), memo: component => component, Component: class {} }
     if (name === 'react-dom') return { createPortal: children => children }
@@ -127,6 +129,7 @@ test('plugin catalog mirrors whole-page panels into a world-owned keyed slot', a
   const cleanups = []
   let overlay
   client.apply({
+    provide() { return () => {} },
     connection: { rpc: {} },
     effect(effect) { const cleanup = effect(); if (cleanup) cleanups.push(cleanup); return cleanup },
     slots: {
@@ -175,7 +178,7 @@ test('built-in application host owns a guarded source editor and git service', a
   const editor = await readFile(join(root, 'source-editor.js'), 'utf8')
   assert.match(editor, /ctx\.sandboxPolicy\.resolve\(\{ session \}\)/)
   assert.match(editor, /replaceIfVersion/)
-  assert.match(editor, /ctx\.fs\.contains\(root, target\)/)
+  assert.match(editor, /fs\.contains\(root, target\)/)
   const git = await readFile(join(root, 'git.js'), 'utf8')
   assert.match(git, /ctx\.sandboxPolicy\.resolve\(\{ session \}\)/)
   assert.match(git, /normalizePaths/)

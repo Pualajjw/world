@@ -1,0 +1,14 @@
+[Unit]
+Description=Local lifecycle control for one DSH Web deployment
+
+[Socket]
+ListenStream=/run/world-dsh-power/control.sock
+SocketMode=0660
+SocketGroup=world-dsh-power
+DirectoryMode=0755
+Accept=yes
+MaxConnections=4
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

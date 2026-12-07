@@ -1,7 +1,9 @@
+import './pb-language-fixture.js'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { highlight, markdownTestBlocks, syntaxLine } from '../highlight.js'
+import { highlight, syntaxLine } from '../highlight.js'
+import { markdownTestBlocks } from '../world-vscode-pb/powerscript.js'
 
 const guide = new URL('../../../../docs/pbnpm-cpb-零pbvm普通库调用pbidea-json.md', import.meta.url)
 test('the PbIdea guide exposes its two real cases and colours C and PB without shifting the source', { skip: !existsSync(guide) }, () => {

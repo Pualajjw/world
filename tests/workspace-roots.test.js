@@ -4,7 +4,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
-import { createWorkspaceRoots, discoverToolDirs } from '../workspace-roots.js'
+import { createProjectRoots } from '../world-vscode-pb/project-roots.js'
+import { createWorkspaceRoots as coreRoots, discoverToolDirs } from '../workspace-roots.js'
 
 class FakeFsError extends Error {
   constructor(message, code) { super(message); this.code = code }
@@ -143,6 +144,44 @@ test('PowerBuilder projects come from both registries without duplicates', async
   }
 })
 
+test('duplicate roots prefer a provider currently serving that exact mount', async () => {
+  const home = await workspace(), root = join(home, 'ybznjk.workspace'), pbtPath = join(home, 'ybznjk.pbt')
+  for (const plugin of ['pbnpm-pbd', 'pbnpm']) {
+    await mkdir(join(home, plugin))
+    await writeFile(join(home, plugin, 'projects.json'), JSON.stringify({ projects: [{ root, pbtPath,
+      libraries: [{ name: `${plugin}.pbl`, path: join(home, `${plugin}.pbl`) }] }] }))
+  }
+  const old = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  try {
+    const ctx = fakeContext({ directories: [root] }), records = new Map()
+    Object.defineProperty(ctx.fs, Symbol.for('@local/dsh-pbnpm/filesystem'), { value: { records } })
+    const service = createProjectRoots(ctx, { FsError: FakeFsError })
+    const check = async plugin => {
+      const scan = await service.call('scan', { root })
+      assert.deepEqual(scan.projects.map(p => p.plugin), [plugin])
+      assert.equal(scan.currentProject.plugin, plugin)
+      const project = await service.project(root)
+      assert.equal(project.plugin, plugin)
+      assert.deepEqual(project.libraryNames, [`${plugin}.pbl`])
+    }
+    const serving = { config: { projects: { at: path => path === root ? { root } : undefined } } }
+    records.set('pbnpm', serving)
+    await check('pbnpm') // The PBD registration outlived the plugin.
+    records.set('pbnpm-pbd', { config: { projects: { at: () => undefined } } })
+    await check('pbnpm') // Loaded, but not serving this workspace.
+    records.set('pbnpm-pbd', serving)
+    await check('pbnpm-pbd') // Both serve it: preserve the existing priority.
+    records.delete('pbnpm')
+    await check('pbnpm-pbd')
+    records.clear()
+    await check('pbnpm-pbd') // No live match: keep the saved project discoverable.
+  } finally {
+    if (old === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = old
+  }
+})
+
 test('object navigation lists only registered library names, without the explorer cap or reading bodies', async () => {
   const home = await workspace(), root = join(home, 'demo.workspace')
   await mkdir(join(home, 'pbnpm-pbd'), { recursive: true })
@@ -207,3 +246,9 @@ test('a broken registry file is treated as empty', async () => {
     else process.env.DSH_HOME = previous
   }
 })
+
+function createWorkspaceRoots(ctx, options) {
+  const projects = createProjectRoots(ctx, options)
+  const roots = coreRoots(ctx, { ...options, projects: () => projects })
+  return { project: projects.project.bind(projects), call: (op, ...args) => op === 'objects' ? projects.call(op,...args) : roots.call(op,...args) }
+}

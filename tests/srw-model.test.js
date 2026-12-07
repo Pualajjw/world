@@ -1,11 +1,12 @@
+import { CallableIndex } from '../world-vscode-pb/srw-callables.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { ChangeSet, Text } from '@codemirror/state'
-import { declarationBounds } from '../srw-declarations.js'
-import { findPainterMember, findMemberDefinition, scanSrw, parsePainter, pbX, pbY } from '../srw-model.js'
-import { createEdits, editBounds, openBody, setBody, designChanges, designText, acknowledgeEdits, editsDirty } from '../srw-edits.js'
-import { card } from './srw-fixture.js'
+import { declarationBounds } from '../world-vscode-pb/srw-declarations.js'
+import { findPainterMember, findMemberDefinition, scanSrw, parsePainter, pbX, pbY } from '../world-vscode-pb/srw-model.js'
+import { createEdits, editBounds, openBody, setBody, designChanges, designText, acknowledgeEdits, editsDirty } from '../world-vscode-pb/srw-edits.js'
+import { card, sruFiles } from './srw-fixture.js'
 function edit(session, bounds, text) {
   setBody(session, bounds, Text.of(text.split('\n')), openBody(session, bounds).original)
 }
@@ -226,6 +227,32 @@ test('multi-block instance edits do not overwrite intervening source or expose d
   assert.equal(broken.bounds('localExternal').readOnly, true); assert.equal(broken.bounds('globalExternal'), null)
 })
 
+test('SRU layout shares projected ancestors, overlays local members and never imports foreign scripts', async () => {
+  const refs = [], read = async name => {
+    refs.push(name)
+    const path = `${name}.sru`; return {path, source:sruFiles[path]}
+  }
+  const file = 'global type w_demo from window\nend type\n' + ['u_1','u_2'].map(id => `type ${id} from u_leaf within w_demo\nend type`).join('\n')
+  const model = await new Promise(done => parsePainter(file,'w_demo.srw',done,read))
+  const layout = model.objects.get('u_1').layoutChildren
+  assert.equal(layout,model.objects.get('u_2').layoutChildren)
+  assert.deepEqual(refs,['u_leaf','u_child','u_card'])
+  assert.deepEqual(layout.map(c => [c.id,c.base,c.props.x,c.props.width,c.props.text]), [
+    ['st_title','statictext','96','730','Child title'], ['cb_apply','commandbutton','64','457','Apply']])
+  assert.equal(model.objects.has('cb_apply'),false); assert.deepEqual(model.scripts,[])
+  assert.ok(layout.every(c => c.layoutOnly && !c.scripts))
+  const child = await new Promise(done => parsePainter(sruFiles['u_child.sru'],'u_child.sru',done,read))
+  assert.equal(child.root.layoutChildren[0],child.objects.get('st_title'))
+  assert.equal(child.root.layoutChildren[1].layoutOnly,true)
+  for (const ancestor of ['u_leaf`cb_apply','cb_apply']) {
+    const src = `global type u_final from u_leaf\nend type\ntype cb_apply from ${ancestor} within u_final\nstring text = "Final"\nend type`
+    const final = await new Promise(done => parsePainter(src, 'u_final.sru', done, read))
+    const button = final.root.layoutChildren[1]
+    assert.equal(button,final.objects.get('cb_apply')); assert.equal(button.nativeBase,'commandbutton')
+    assert.deepEqual([button.props.x,button.props.width,button.props.text],['64','457','Final'])
+  }
+})
+
 test('SRU layout follows the root, not names, script contents or nonvisual fields named width', async () => {
   const read = (text, readBase) => new Promise(done => parsePainter(text, 'thing.SRU', done, readBase))
   const child = 'global type thing from u_parent\nend type'
@@ -293,4 +320,50 @@ test('painter declaration rows match the joined pane, not physical file line num
   const tr = ChangeSet.of({from:0,to:bounds.original.length,insert:'// changed draft\nfunction long renamed()'},bounds.original.length)
   setBody(session,bounds,tr.apply(bounds.original),bounds.original,tr)
   assert.equal((await resolve('renamed')).line,2); assert.equal(await resolve('Capture'),null)
+})
+
+test('definition hover returns contiguous comments and the original external signature, including live declaration edits', async () => {
+  const first = fn => async (source,scope,name,signal) => {
+    const index=new CallableIndex(); await fn(source,scope,'',signal,index); return index.lookup(name)?.next().value.doc ?? null
+  }
+  const raw=first(findMemberDefinition), painter=first(findPainterMember)
+  const signature = 'subroutine AddAppPathToEnv(boolean addSubPath, ...) system library "PbIdea.dll" alias for "AddAppPathToEnv"'
+  const docs = ['//将当前目录添加到PATH环境变量中去，addSubPath参数标记是否将当前目录的子目录也一同添加到PATH环境变量中去\\',
+    '//省略号，表示可选的其他目录，字符型 \\']
+  const lines = ['global type n_sysenv from nonvisualobject','end type','type prototypes','// previous declaration',
+    'subroutine Other() library "other.dll"',...docs,signature,'end prototypes','// actual implementation',
+    'public function boolean of_ready();return true','end function']
+  const text = lines.join('\r\n'), session = {text,model:parse(text,'n_sysenv.sru'),edits:createEdits()}
+  const signal = new AbortController().signal, expected = [...docs,signature].join('\n')
+  for (const name of ['addapppathtoenv','ADDAPPPATHTOENV']) {
+    assert.equal(await painter(session,'n_sysenv',name,signal),expected)
+    for (const source of [text,Text.of(lines)]) assert.equal(await raw(source,'n_sysenv',name,signal),expected)
+  }
+  const code = '// actual implementation\npublic function boolean of_ready()'
+  assert.equal(await painter(session,'n_sysenv','of_ready',signal),code)
+  assert.equal(await raw(text,'n_sysenv','of_ready',signal),code)
+  session.edits.patches.set('declare:localExternal',{doc:Text.of(['// old comment','','// <new draft>',signature])})
+  assert.equal(await painter(session,'n_sysenv','addapppathtoenv',signal),'// <new draft>\n'+signature)
+  assert.equal(await raw(text,'other_owner','addapppathtoenv',signal),null)
+})
+
+test('member-list definitions keep complete declarations of the right overload, not the same-line body', () => {
+  const m=parse(`global type w_example from window
+event type long ue_check (ref string value, & // continuation
+  integer slot)
+end type
+protected function string of_copy (readonly string text, &
+  ref long ids[]);return "not part of the definition; either"
+end function
+public function int of_copy (int value);return value
+end function
+event ue_check;return 0
+end event
+on w_example.create
+end on`, 'w_example.srw')
+  assert.deepEqual(m.scripts.map(s=>s.definition || s.signature),[
+    'protected function string of_copy (readonly string text, ref long ids[])',
+    'public function int of_copy (int value)',
+    'event type long ue_check (ref string value, integer slot)', 'on w_example.create',
+  ])
 })

@@ -55,9 +55,18 @@ try {
   await work.click()
   const diff = editor.locator('.world-vscode-diff:visible')
   await diff.getByRole('button', { name: '暂存第 2 块', exact: true }).waitFor()
+  const sideBySide = diff.getByRole('button',{name:'左右对照'})
+  await sideBySide.click()
+  const pair=diff.locator('.world-diff-pair').filter({has:page.locator('.is-del')}).filter({has:page.locator('.is-add')}).first()
+  await pair.waitFor(); const cells=pair.locator('.world-vscode-diff-line')
+  const left=await cells.first().boundingBox(), right=await cells.last().boundingBox()
+  assert.equal(left.y,right.y); assert.ok(right.x >= left.x+left.width-1)
+  assert.ok(await pair.locator('mark').count() === 2)
+  await page.screenshot({path:join(shots,'side-by-side.png')})
   await diff.getByRole('button', { name: '下一块', exact: true }).click()
   assert.match(await diff.locator('.world-vscode-diff-count').innerText(), /2\/2 块/u)
   await diff.getByRole('button', { name: '上一块', exact: true }).click()
+  await sideBySide.click()
   await page.screenshot({ path: join(shots, 'hunks-light.png') })
   await page.evaluate(() => document.documentElement.setAttribute('data-ds-dark-theme', ''))
   await page.screenshot({ path: join(shots, 'hunks-dark.png') })
@@ -105,7 +114,32 @@ try {
   // Unsaved editor drafts block discard; cancelling the confirmation does not touch disk.
   await work.dblclick()
   const input = editor.locator('.world-vscode-textarea:visible')
-  await input.waitFor(); await input.fill(draft + '// unsaved\n')
+  await input.waitFor()
+  const mark = (kind, n) => editor.locator(`.world-vscode-gutter-row[data-git-change="${kind}"]`).filter({has:page.locator('.world-vscode-row-number', {hasText:new RegExp(`^${n}$`)})})
+  await mark('modified', 3).waitFor() // persisted worktree change; line 36 was already committed.
+  // Swapping between Diff and source keeps the gutter correct and validates using just the blob ID.
+  await work.click(); await diff.waitFor(); await work.dblclick(); await mark('modified', 3).waitFor()
+  assert.equal(calls.filter(c => c.op === 'index-base').at(-1).payload.knownBlob, (await f.git('rev-parse', ':src/main.js')).trim())
+  const local = changed.slice(1); local.splice(4, 0, '// 新增一行')
+  await input.fill(local.join('\n') + '\n'); await input.press('Control+Home')
+  await mark('deleted-top', 1).waitFor(); await mark('modified', 2).waitFor(); await mark('added', 5).waitFor()
+  assert.equal(await mark('added',5).evaluate(el => getComputedStyle(el,'::before').width),'3px')
+  await editor.screenshot({path:join(shots,'source-gutter.png')})
+  const preview = editor.getByRole('dialog', {name:'此处差异'})
+  for (const [kind, n, oldText, newText] of [
+    ['modified', 2, base[2], changed[2]], ['added', 5, null, '// 新增一行'], ['deleted-top', 1, base[0], null],
+  ]) {
+    const button = mark(kind, n).getByRole('button', {name:/^查看/})
+    await button.click(); await preview.waitFor()
+    assert.deepEqual(await preview.locator('.is-del .world-vscode-diff-text').allTextContents(), oldText ? [oldText] : [])
+    assert.deepEqual(await preview.locator('.is-add .world-vscode-diff-text').allTextContents(), newText ? [newText] : [])
+    if (kind === 'modified') await editor.screenshot({path:join(shots,'source-gutter-detail.png')})
+    await page.keyboard.press('Escape'); await preview.waitFor({state:'detached'})
+    assert.equal(await button.evaluate(node => node === document.activeElement), true)
+  }
+  assert.equal(await input.inputValue(), local.join('\n') + '\n')
+  await input.fill(draft + '// unsaved\n')
+  await mark('added',5).waitFor({state:'detached'})
   const discardMenu = async row => { await row.click({ button: 'right' }); await editor.getByRole('menuitem', { name: '放弃更改', exact: true }).click() }
   await discardMenu(work)
   await editor.locator('.world-vscode-git-msg').filter({ hasText: '未保存草稿' }).waitFor()

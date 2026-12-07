@@ -1,6 +1,13 @@
 import React from 'react'
 import { worldConfirm } from './world-confirm.js'
 
+const label = 'pbnpm + world-vscode-pb'
+const actionFor = packages => packages?.length && packages.every(p => p.installedVersion) ? '重装' : '安装'
+function describe(p) {
+  const version = p.installedVersion && p.installedVersion !== p.version ? `v${p.installedVersion} → v${p.version}` : `v${p.version}`
+  return `${p.installedVersion ? '重装' : '安装'} ${p.id} ${version}（${p.source}${p.enabled === false ? '，重装后仍保持禁用' : ''}）`
+}
+
 // The catalog row and the keyboard-search result run the same confirmed action.
 export function usePbnpmEntry(rpc, menuOpen, showNotice, showError) {
   const [info, setInfo] = React.useState(null), [busy, setBusy] = React.useState(false)
@@ -22,17 +29,17 @@ export function usePbnpmEntry(rpc, menuOpen, showNotice, showError) {
     lock.current = true; setBusy(true)
     try {
       const plan = await call('prepare'); setInfo(plan)
-      const action = plan.installedVersion ? '重装' : '安装'
-      if (!await worldConfirm({ title: `${action} pbnpm`, confirmLabel: `确认${action}`,
-        message: `从${plan.source}安装 pbnpm v${plan.version}？`,
-        detail: plan.installedVersion ? `已安装 v${plan.installedVersion}。${plan.enabled === false ? '重装后仍保持禁用。' : ''}${plan.version === plan.installedVersion ? '将重新安装同一版本。' : `将替换为 v${plan.version}。`}` : '安装到当前 DSH，按宿主提示重启生效。' })) return
+      const action = actionFor(plan.packages)
+      if (!await worldConfirm({ title: `${action} ${label}`, confirmLabel: `确认${action}`,
+        message: plan.packages.map(describe).join('；') })) return
       const result = await call('install', { token: plan.token, confirmed: true }); setInfo(result)
-      showNotice(`pbnpm v${result.installedVersion} 已${action}${result.restartRequired ? '，请重启 DSH' : ''}`)
+      showNotice(`${result.packages.map(p => `${p.id} v${p.installedVersion}`).join(' + ')} 已${action}${result.restartRequired ? '，请重启 DSH' : ''}`)
     } catch (e) { showError(e.message) } finally { lock.current = false; setBusy(false) }
   }
-  const version = info?.installedVersion || info?.version
-  const label = `pbnpm${version ? ` v${version}` : ''}`
-  const action = busy || info?.installing ? '处理中…' : info?.installedVersion ? '重装' : '安装'
-  const note = [info?.installedVersion && (info.enabled === false ? '已禁用' : '已安装'), info?.error || info?.source || '开发 pbpkg 优先 · Gitee 直连'].filter(Boolean).join(' · ')
+  const packages = info?.packages || []
+  const action = busy || info?.installing ? '处理中…' : actionFor(packages)
+  const versions = packages.map(p => `v${p.installedVersion || p.version}${p.installedVersion ? (p.enabled === false ? ' 已禁用' : ' 已安装') : ''}`)
+  const sources = [...new Set(packages.map(p => p.source))]
+  const note = info?.error || [versions.join(' / '), ...sources].filter(Boolean).join(' · ') || '开发 pbpkg 优先 · Gitee 直连'
   return { key: 'install:pbnpm', label, note, action, busy, open }
 }

@@ -56,7 +56,7 @@ export function taskbarSource(node, path, dirty, tops) {
       : { selectionStartLine: lineAt(start), selectionStartColumn: start - startOfLine(start) + 1,
         selectionEndLine: lineAt(end), selectionEndColumn: end - startOfLine(end) + 1 }),
     to: lineAt(from + Math.max(0, text.length - 1)), kind: start === end ? '可见代码' : '选区', text, truncated: to - from > LIMIT }
-  return { context, focus: () => { if (node.isConnected && node.clientHeight) node.focus({ preventScroll: true }) }, mark() {
+  return { context, mark() {
     const parent = view?.dom || area.parentElement
     const layer = document.createElement('div'), cursor = document.createElement('span')
     layer.className = 'world-taskbar-source-marker'; layer.setAttribute('aria-hidden', 'true'); layer.inert = true

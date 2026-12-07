@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { after, test } from 'node:test'
 import { registerHooks } from 'node:module'
+import { runPbTest } from '../world-vscode-pb/pbtest.js'
 import { createWorldTerminal, escapePercentForBatch } from '../terminal.js'
 
 const harness = process.env.DSH_SOURCE ?? 'E:/deepseek-harness'
@@ -70,7 +71,7 @@ async function setup(t, options = {}) {
   await context.plugin(LocalFs, { cwd: workspace })
   const subprocess = options.subprocess || createSubprocess()
   const service = createWorldTerminal({ fs: context.fs }, {
-    FsError, subprocess,
+    FsError, subprocess, runTests: runPbTest,
     ...options,
   })
   t.after(async () => {

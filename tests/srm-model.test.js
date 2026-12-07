@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parsePainter } from '../srw-model.js'
+import { parsePainter } from '../world-vscode-pb/srw-model.js'
 import { sample } from './srm-fixture.js'
 const parse = text => new Promise(resolve => parsePainter(text, 'm_test.SRM', resolve))
 

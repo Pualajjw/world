@@ -1,0 +1,48 @@
+{
+  "name": "@local/dsh-world-vscode-pb",
+  "version": "0.1.29",
+  "private": true,
+  "type": "module",
+  "description": "World 内置 VSCode 的可选 PowerBuilder 支持，包括工程、设计器、脚本补全、运行构建与 PBTest。",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "package": "node package.mjs"
+  },
+  "meta": {
+    "title": "world-vscode-pb",
+    "description": "World VSCode 的 PowerBuilder 扩展"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "runtime-api/",
+    "pb-project.py",
+    "pb-empty-library.py",
+    "pb80-ide.py",
+    "pb-object-index.py",
+    "pb-baseline-index.py",
+    "liunx/world/vendor/pb-run-job.exe",
+    "liunx/world/vendor/pb-run-job.cpp",
+    "README.md",
+    "LICENSE",
+    "THIRD-PARTY-NOTICES.txt",
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@local/dsh-world"
+      ]
+    }
+  }
+}

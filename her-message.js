@@ -7,6 +7,7 @@
  * 她空着的时候 steer 就等于开一轮，不需要客户端自己判断。
  */
 import { randomUUID } from 'node:crypto'
+import { publicTaskbarObjects } from './taskbar-objects.js'
 
 /** 一句话的上限：任务栏是插一句话的地方，不是贴长文的输入框。 */
 export const HER_MESSAGE_LIMIT = 4000
@@ -23,7 +24,7 @@ const fail = (message, code = 'WORLD_HER_MESSAGE') => { throw Object.assign(new 
 function publicView(raw) {
   if (!raw || typeof raw !== 'object') return null
   const view = {}
-  for (const [key, limit] of [['path', 1024], ['label', 160], ['kind', 64], ['text', 4000], ['cursorLineText', 4000]])
+  for (const [key, limit] of [['path', 1024], ['folder', 1024], ['label', 160], ['kind', 64], ['text', 4000], ['cursorLineText', 4000]])
     if (typeof raw[key] === 'string') view[key] = raw[key].slice(0, limit)
   for (const key of ['line', 'column', 'from', 'to', 'cursorLineFromColumn',
     'selectionStartLine', 'selectionStartColumn', 'selectionEndLine', 'selectionEndColumn']) if (Number.isSafeInteger(raw[key]) && raw[key] > 0) view[key] = raw[key]
@@ -35,9 +36,16 @@ export function createHerMessage({ brain, controller, bridge, limit = HER_MESSAG
   const host = () => (typeof controller === 'function' ? controller() : controller)
   const grants = new Map()
   return {
+    // Resolve only the host-issued ID of the claimed user message, never text from the model/editor.
+    // null means this message had a project but its snapshot is no longer available.
+    workspaceFor(sessionId, requestId) {
+      if (typeof requestId !== 'string' || !requestId.startsWith('world-taskbar-project-')) return undefined
+      const grant = grants.get(requestId)
+      return grant && grant.sessionId === sessionId && grant.until >= Date.now() ? grant.folder : null
+    },
     async read({ reference, windowId }, sessionId, signal) {
       const grant = grants.get(reference)
-      if (!sessionId || grant?.sessionId !== sessionId || (await brain.get()).sessionId !== sessionId || grant.until < Date.now() || !grant.windows.has(windowId))
+      if (!sessionId || !grant?.key || grant.sessionId !== sessionId || (await brain.get()).sessionId !== sessionId || grant.until < Date.now() || !grant.windows.has(windowId))
         fail('这条留言没有此窗口的只读引用，或引用已经过期。')
       const result = await bridge.request({ action: 'taskbar_read', key: grant.key, windowId }, { desktopId: grant.desktopId, signal })
       return publicView(result.view)
@@ -54,19 +62,23 @@ export function createHerMessage({ brain, controller, bridge, limit = HER_MESSAG
       const messenger = host()
       if (!messenger?.prompt) fail('宿主没有提供 dsh 会话能力，这句话没能送出去。')
       signal?.throwIfAborted()
-      const requestId = `world-taskbar-${randomUUID()}`
-      const content = [{ type: 'text', text }]
       const snapshot = payload.context
-      if (snapshot && Array.isArray(snapshot.windows)) {
-        const windows = snapshot.windows.slice(0, 128).filter(row => typeof row?.id === 'string' && typeof row.name === 'string')
-          .map(row => ({ id: row.id.slice(0, 160), name: row.name.slice(0, 160), minimized: row.minimized === true }))
-        let reference
-        if (bridge && typeof snapshot.desktopId === 'string' && snapshot.desktopId && typeof snapshot.key === 'string' && /^[a-f0-9]{32}$/.test(snapshot.key)) {
-          reference = requestId
+      const windows = Array.isArray(snapshot?.windows) ? snapshot.windows.slice(0, 128)
+        .filter(row => typeof row?.id === 'string' && typeof row.name === 'string')
+        .map(row => ({ id: row.id.slice(0, 160), name: row.name.slice(0, 160), minimized: row.minimized === true })) : null
+      const active = windows?.find(row => row.id === snapshot.active)?.id
+      const folder = active?.startsWith('vscode:') && typeof snapshot.view?.folder === 'string' ? snapshot.view.folder : ''
+      const requestId = `world-taskbar-${folder ? 'project-' : ''}${randomUUID()}`
+      const content = [{ type: 'text', text }]
+      if (windows) {
+        const reference = bridge && typeof snapshot.desktopId === 'string' && snapshot.desktopId && typeof snapshot.key === 'string' && /^[a-f0-9]{32}$/.test(snapshot.key) ? requestId : undefined
+        if (folder || reference) {
           if (grants.size >= 16) grants.delete(grants.keys().next().value)
-          grants.set(reference, { sessionId: fixed.sessionId, until: Date.now() + 600000, desktopId: snapshot.desktopId, key: snapshot.key, windows: new Set(windows.map(row => row.id)) })
+          grants.set(requestId, { sessionId: fixed.sessionId, folder, until: Date.now() + 600000, desktopId: snapshot.desktopId, key: reference && snapshot.key, windows: new Set(windows.map(row => row.id)) })
         }
-        content.push({ type: 'text', text: '【任务栏只读引用】\n' + JSON.stringify({ windows, active: windows.find(row => row.id === snapshot.active)?.id, view: publicView(snapshot.view), reference }) })
+        const objects = Array.isArray(snapshot.openObjects) ? publicTaskbarObjects(snapshot.openObjects,
+          active?.startsWith('vscode:') ? snapshot.activeObject : null, snapshot.openObjectsTruncated === true) : {}
+        content.push({ type: 'text', text: '【任务栏只读引用】\n' + JSON.stringify({ windows, active, ...objects, view: publicView(snapshot.view), reference }) })
       }
       try { await messenger.prompt({
         requestId, sessionId: fixed.sessionId, mode: 'steer',

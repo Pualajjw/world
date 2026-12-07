@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import { CompletionContext } from '@codemirror/autocomplete'
 import { EditorState, Text } from '@codemirror/state'
 import { readFileSync } from 'node:fs'
-import catalog from '../srw-control-api.json' with {type:'json'}
-import { scanSrw, parsePainter } from '../srw-model.js'
-import { createScriptSource } from '../srw-completion.js'
+import catalog from '../world-vscode-pb/srw-control-api.json' with {type:'json'}
+import { scanSrw, parsePainter } from '../world-vscode-pb/srw-model.js'
+import { createScriptSource } from '../world-vscode-pb/srw-completion.js'
 
 function fixture(args = 'readonly string as_key', instance = 'string is_name') {
   const text = `global type n_test from nonvisualobject
@@ -263,4 +263,15 @@ test('member navigation reuses completion checkpoints in a 32K-line script', asy
     assert.deepEqual(await f.resolveMember({state,pos},'FP_CaptuteImage'), {type:'n_device'})
     assert.equal(read,0)
   } finally { Text.prototype.iterLines = orig }
+})
+
+test('bare-call hover is opt-in and never resolves inside strings or comments',async () => {
+  const f = fixture(), name = 'AddAppPathToEnv'
+  for (const [body, valid] of [['AddAppPathToEnv(true)',true], ['// AddAppPathToEnv(true)',false],
+    ['/* a\nAddAppPathToEnv(true) */',false], ['ls_s = "AddAppPathToEnv(true)"',false]]) {
+    f.invalidate(1)
+    const ctx = {state:EditorState.create({doc:body}),pos:body.indexOf(name)}
+    assert.equal(await f.resolveMember(ctx,name),null)
+    assert.deepEqual(await f.resolveMember(ctx,name,true), valid ? {bare:true,local:f.session.model.root.id} : null)
+  }
 })

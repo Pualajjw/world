@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createSrwIndexLookup, indexSrwSiblings, srwPaintCandidates } from '../srw-canvas-index.js'
+import { createSrwIndexLookup, indexSrwSiblings, srwPaintCandidates } from '../world-vscode-pb/srw-canvas-index.js'
 
 // Reference: the painter's inclusive per-control check, in absolute canvas coordinates.
 function visible(s, v, x, y) {

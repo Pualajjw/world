@@ -1,13 +1,16 @@
 import React from 'react'
+import { gitGutter, useIndexText } from './vscode-git-gutter.js'
 import { compactHistory, configureHistory, historyFor } from './vscode-source-history.js'
-import { scheduleTestIndex } from './vscode-test-index.js'
+import { vscodeExtensions } from './vscode-extensions.js'
+import { snapshotSelection } from './vscode-selection-quote.js'
 import { clickWordHighlight } from './vscode-word-highlight.js'
 import { viewportHighlight } from './vscode-viewport-highlight.js'
 import { folding, applyFolds, captureFolds, exposeGutterActions } from './vscode-folding.js'
 import { languageOf } from './highlight.js'
+import { commentPrefixOf, sourceTabKey } from './editor-commands.js'
 import { Compartment, EditorState, RangeSet, Text } from '@codemirror/state'
 import { EditorView, GutterMarker, keymap, gutter, lineNumbers } from '@codemirror/view'
-import { history, historyKeymap, indentWithTab, standardKeymap } from '@codemirror/commands'
+import { history, historyKeymap, standardKeymap } from '@codemirror/commands'
 
 // A tab object may outlive its removal (DOM events, observers and render snapshots).
 // Keep immutable metadata in that object, never the multi-megabyte body itself.
@@ -36,7 +39,8 @@ class TestMarker extends GutterMarker {
     return b
   }
 }
-export function LargeSource({ tab, visible, wrap, phone, handles, locked, onActivate, onCaret, onEdit, testRows, runTest, testsDisabled, publishTests }) {
+const diffSlot = new Compartment()
+export function LargeSource({ tab, readIndex, onShowChange, visible, wrap, phone, handles, locked, onActivate, onCaret, onEdit, testRows, runTest, testsDisabled, publishTests }) {
   const host = React.useRef(null), instance = React.useRef(null)
   const callbacks = React.useRef(null)
   callbacks.current = { onActivate, onCaret, onEdit, runTest, publishTests }
@@ -50,6 +54,7 @@ export function LargeSource({ tab, visible, wrap, phone, handles, locked, onActi
   }, [])
   const doc = tab.document, id = tab.id, label = tab.path.split(/[\\/]/u).pop()
   // 只读的两种来源：服务端判只读（编码等），或者大到「保存时一次 toString 就卡一下」的文件。
+  const base = useIndexText(readIndex, visible && !doc.huge ? tab.path : null)
   const editable = !locked
   const revision = tab.reload || 0
   const initialWrap = React.useRef(wrap)
@@ -77,7 +82,8 @@ export function LargeSource({ tab, visible, wrap, phone, handles, locked, onActi
     const initialDoc = prior?.doc || Text.of(flatText.split('\n'))
     let changed = false, cancelIndex
     const leafCache = new WeakMap()
-    const largeMarkdown = doc.large && /\.(?:md|markdown)$/i.test(label)
+    const scheduleTestIndex = vscodeExtensions.getSnapshot()?.scheduleTestIndex
+    const largeMarkdown = scheduleTestIndex && doc.large && /\.(?:md|markdown)$/i.test(label)
     const index = (text, delay) => {
       cancelIndex?.()
       cancelIndex = scheduleTestIndex(text, leafCache, blocks => callbacks.current.publishTests(doc, blocks), delay)
@@ -85,13 +91,13 @@ export function LargeSource({ tab, visible, wrap, phone, handles, locked, onActi
     const wrapping = new Compartment(), runs = new Compartment()
     const extensions = [
       viewportHighlight(languageOf(label)), clickWordHighlight(languageOf(label)), EditorState.readOnly.of(!editable),
-      keymap.of(editable ? [...standardKeymap, indentWithTab, ...historyKeymap] : standardKeymap),
-      runs.of([]), lineNumbers(), folding(languageOf(label)),
+      keymap.of(editable ? [...standardKeymap, sourceTabKey, ...historyKeymap] : standardKeymap),
+      runs.of([]), diffSlot.of([]), lineNumbers(), folding(languageOf(label)),
       // 只读时没必要攒 undo 栈；可编辑时它按操作记录，和文档大小无关。
       editable ? history() : [],
       wrapping.of(initialWrap.current ? EditorView.lineWrapping : []),
       EditorView.contentAttributes.of({ 'aria-label': `${editable ? '编辑' : '查看'} ${label}`, spellcheck: 'false',
-        ...(editable ? {} : { inputmode: 'none' }) }),
+        ...(editable ? { 'data-line-comment': commentPrefixOf(languageOf(label)) } : { inputmode: 'none' }) }),
       EditorView.domEventHandlers({ focus: (_event, editor) => { callbacks.current.onActivate(); report(editor) } }),
       EditorView.updateListener.of(update => {
         if (update.docChanged) {
@@ -130,13 +136,10 @@ export function LargeSource({ tab, visible, wrap, phone, handles, locked, onActi
       doc: () => view.state.doc,
       get selectionStart() { return view.state.selection.main.from },
       get selectionEnd() { return view.state.selection.main.to },
-      /** 对话上下文：只取选区文本与行号，不把整篇 toString。 */
+      /** Capture the chat quote, not a second copy of the selected file. */
       context() {
-        const { from, to, head } = view.state.selection.main
-        const raw = view.state.doc.sliceString(from, to)
-        const first = view.state.doc.lineAt(from), last = view.state.doc.lineAt(from + raw.replace(/\n+$/, '').length)
-        return { lines: view.state.doc.lines, line: view.state.doc.lineAt(head).number,
-          selection: to > from ? { text: raw, from: first.number, to: last.number } : null }
+        const { doc, selection } = view.state, { from, to, head } = selection.main
+        return { lines: doc.lines, line: doc.lineAt(head).number, selection: snapshotSelection(doc, from, to) }
       },
       select(from, to) {
         view.dispatch({ selection: { anchor: from, head: to }, effects: EditorView.scrollIntoView(to, { y: 'nearest' }) })
@@ -180,6 +183,10 @@ export function LargeSource({ tab, visible, wrap, phone, handles, locked, onActi
     // 只有换文件（doc）或重新读盘（revision）才需要重来。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.foldEditor || doc, revision, visible, id, label, editable, handles, releaseView])
+  React.useLayoutEffect(() => {
+    const view = instance.current?.view
+    if (view) view.dispatch({ effects: diffSlot.reconfigure(gitGutter(base, onShowChange)) })
+  }, [base, onShowChange, visible, revision, tab.foldEditor || doc, editable, id, label, handles])
   React.useLayoutEffect(() => {
     const current = instance.current
     if (!current || !/\.(?:md|markdown)$/i.test(label)) return

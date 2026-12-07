@@ -36,8 +36,8 @@ test('probe reports the app process the plugin is running under', () => {
   assert.equal(info.name, 'DeepSeek Harness.exe')
 })
 
-test('a non-desktop host says so instead of pretending it can power off', () => {
-  assert.match(createWorldPower({ platform: 'linux' }).probe().reason, /Windows/u)
+test('unsupported hosts do not claim they can power off', async () => {
+  assert.match((await createWorldPower({ platform: 'linux', linuxSocketPath: 'not-absolute' }).probe()).reason, /绝对路径/u)
   assert.match(createWorldPower({ platform: 'win32', electron: undefined }).probe().reason, /命令行/u)
   assert.match(createWorldPower({ platform: 'win32', electron: '39', execPath: 'C:\\harness', parentPid: 1 })
     .probe().reason, /可执行文件/u)

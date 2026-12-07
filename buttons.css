@@ -1,0 +1,88 @@
+/* Action buttons use Git's pull/push palette. Keep sizing in the owning control
+   so inline tools, window captions and touch targets retain their hit areas. */
+body[data-world-theme="light"] { --world-button-scheme: light; }
+body[data-world-theme="dark"] { --world-button-scheme: dark; }
+html[data-world-buttons][data-theme="light"] { --world-button-scheme: light; }
+html[data-world-buttons][data-theme="dark"] { --world-button-scheme: dark; }
+
+/* Slots belong to the host. Menus, navigation rows and the PB design surface
+   have their own selection and hit-testing visuals. */
+@scope ([data-world-portal="dsh-world"], [data-world-buttons]) to (
+  [data-slot], [data-world-plugin-content], .world-vscode-document,
+  [role="menu"], .world-context-menu, .world-phone-switcher,
+  .world-srm-preview, .world-browser-home-links
+) {
+  button:not(:where(
+    [role="tab"], [role^="menuitem"], [role="option"], [role="treeitem"],
+    .world-desktop-icon, .world-plugin-card, .world-holder-open, .world-search-result,
+    .world-wallpaper-preset, .world-journal-row, .world-vscode-file, .world-vscode-root,
+    .world-vscode-root-entry, .world-pkg-title, .world-category-title, .world-vscode-picker-row, .world-vscode-picker-root,
+    .world-vscode-picker-recent-row, .world-vscode-search-file-head, .world-vscode-search-hit,
+    .world-vscode-git-history-row, .world-vscode-git-history-toggle, .world-srw-row,
+    /* Git 面板的暂存控件自带完整三态：主按钮要品牌蓝底、「多选」是文字链、
+       块内暂存键要贴在 hunk 头里。套上这套通用按钮面会把它们全压成同一种灰块。 */
+    .world-vscode-git-primary, .world-vscode-git-pick-toggle, .world-vscode-git-pick-diff,
+    .world-vscode-git-pick-apply, .world-vscode-diff-hunk-button,
+    .world-vscode-git-act, .world-vscode-git-group-act,
+    .world-srm-tree *, .world-srw-control, .world-srw-pane-grip, .world-vscode-fold-arrow, .world-git-change-hit,
+    .lc-desktop-icon, .lc-row, .lc-session-row, .lc-check
+  )) {
+    color-scheme: var(--world-button-scheme, light dark);
+    --button-fill: light-dark(var(--dsw-alias-bg-layer-1, #f7f9fd), #333);
+    --button-line: light-dark(var(--dsw-alias-border-l2, #e8edf6), #3c3c3c);
+    --button-text: light-dark(var(--dsw-alias-label-primary, #17233c), #ddd);
+    --button-focus: var(--dsw-alias-state-business-primary, #007fd4);
+    /* Window chrome and optional painters load their own high-specificity rules.
+       Only the shared button surface and its states take precedence. */
+    box-sizing: border-box;
+    background: var(--button-fill) !important;
+    color: var(--button-text) !important;
+    border: 1px solid var(--button-line) !important;
+    border-radius: 3px !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+    text-decoration: none !important;
+    &:enabled:hover { --button-fill: light-dark(var(--dsw-alias-interactive-bg-hover, #eef1fa), #3f3f3f); }
+    &:enabled:is(:active, [aria-pressed="true"], .on, .is-on, .is-active, .is-pinned) {
+      --button-line: var(--button-focus);
+    }
+    .world-confirm-card.is-danger &.is-primary, &.is-danger {
+      --button-text: light-dark(#b3261e, #f0a091);
+    }
+    &:focus-visible { outline: 1px solid var(--button-focus) !important; outline-offset: -1px !important; }
+    &:is(:disabled, [aria-disabled="true"]) {
+      --button-fill: light-dark(var(--dsw-alias-bg-layer-2, #f1f3f5), #2b2b2b);
+      --button-text: light-dark(var(--dsw-alias-label-tertiary, #94a0ad), #7a7a7a);
+      --button-line: light-dark(var(--dsw-alias-border-l2, #e8edf6), #333);
+      opacity: 1;
+      cursor: default;
+    }
+  }
+  /* A transparent stroke keeps the original hit box (including auto-sized glyphs).
+     Use known icon controls, not :has(svg): many labelled actions also contain an SVG. */
+  button:is(
+    .world-icon-button, .world-window-controls > *, .world-vscode-controls > *,
+    .world-browser-cap, .world-browser-tab-add, .world-browser-tab-close, .world-browser-notice > *,
+    .world-her-close, .world-her-reply, .world-her-send, .world-wallpaper-close,
+    .world-start-button, .world-start-power, .world-start-search-clear, .world-sidebar-toggle,
+    .world-phone-nav > *, .world-control-button, .world-depth-toggle, .world-journal-pin,
+    .world-vscode-title-btn, .world-vscode-tab-close, .world-vscode-activity-btn, .world-vscode-sidebar-act,
+    .world-vscode-git-act, .world-vscode-git-group-act, .world-vscode-git-refresh, .world-vscode-status-menu,
+    .world-vscode-picker-close, .world-vscode-picker-up, .world-vscode-search-toggle, .world-vscode-search-flag,
+    .world-vscode-search-replace-all, .world-vscode-search-file-replace, .world-vscode-gutter-test,
+    .world-srw-pane-close, .world-srw-zoom > [aria-label], .world-srm-toggle,
+    .world-srw-signature [aria-keyshortcuts], .world-srw-overloads [aria-keyshortcuts],
+    .lc-start-button, .lc-titlebar-controls > *, .lc-head-btn, .lc-head-back, .lc-send, .lc-app [data-tool], .lc-emoji-pop > *
+  ) {
+    border-color: transparent !important;
+    /* A pressed icon still needs a visible cue after losing its accent border. */
+    &:enabled:is([aria-pressed="true"], .is-on, .on, .is-pinned, .is-active) { --button-text: var(--button-focus); }
+  }
+  @media (min-width: 601px) {
+    :is(.world-vscode-git-compose, .world-vscode-git-actions, .world-vscode-output-actions,
+      .world-processes-toolbar, .world-storage-heading, .world-journal-toolbar, .world-holder-actions,
+      .world-srw-zoom) > button {
+      box-sizing: border-box; height: 24px; min-height: 24px; padding-block: 0; font-size: 11px;
+    }
+  }
+}

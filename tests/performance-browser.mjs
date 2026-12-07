@@ -294,8 +294,14 @@ try {
   console.log('Covered manager idle:', JSON.stringify({ windows, snapshots, idleCalls }))
   await page.screenshot({ path: join(output, `${report}-covered.png`) })
   assert.equal(snapshots, 0, 'a fully covered manager must not start native sampling')
+  assert.equal(idleCalls['world-journal/list'] || 0, 0, 'fully covered diary and trash must not poll their lists')
   const coveredCount = await sampleCount()
+  const uncoverStart = await page.evaluate(() => window.__worldTesting.calls.length)
   await title.dispatchEvent('dblclick'); await nextSample(coveredCount) // uncover without focusing the manager
+  await page.waitForFunction(start => {
+    const lists = window.__worldTesting.calls.slice(start).filter(c => c.method === 'world-journal/list')
+    return lists.some(c => c.payload.trash) && lists.some(c => !c.payload.trash)
+  }, uncoverStart, { timeout: 4500 }) // both refresh on exposure, without focusing either window
   await managerTask.dispatchEvent('click'); await manager.locator('.world-pin-cap').dispatchEvent('click')
   await editorTask.dispatchEvent('click'); await title.dispatchEvent('dblclick')
   assert.ok(await manager.evaluate((n, key) => +n.style.zIndex > +document.querySelector(`[data-world-vscode-key="${key}"]`).style.zIndex, await editor.getAttribute('data-world-vscode-key')))

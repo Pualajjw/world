@@ -1,7 +1,9 @@
 import React from 'react'
+import * as ReactDOM from 'react-dom'
 import { captureDesktopScreenshot } from '../desktop-shot.js'
 import { createRoot } from 'react-dom/client'
 import { apply } from '../client-src.js'
+import { apply as applyPowerBuilder } from '../world-vscode-pb/client-src.js'
 import { createConversationFixture } from './conversation-fixture.js'
 import { worldConfirm } from '../world-confirm.js'
 
@@ -96,9 +98,10 @@ const rpc = { async call(_base, method, payload, signal) {
     return { ok: true, value: { connected: false, ipv4: '', peerCount: 0 } }
   if (method.startsWith('world-internet/') && window.__worldInternetCall)
     return cancellable(window.__worldInternetCall(method.slice('world-internet/'.length), payload), signal)
+  if (method.startsWith('world-drop-plugin/')) return window.__worldDropCall(method.split('/')[1], payload)
   if (method.startsWith('world-pbnpm/')) {
     if (window.__worldPbnpmCall) return cancellable(window.__worldPbnpmCall(method.slice('world-pbnpm/'.length), payload), signal)
-    return { ok: true, value: { version: '0.8.4', installedVersion: null, source: '开发 pbpkg' } }
+    return { ok: true, value: { packages: [{ id: 'pbnpm', version: '0.8.5', source: '开发 pbpkg' }, { id: 'world-vscode-pb', version: '0.1.3', source: '开发 pbpkg' }] } }
   }
   if (method.startsWith('world-update/')) {
     if (window.__worldUpdateCall) return cancellable(window.__worldUpdateCall(method.slice('world-update/'.length), payload), signal)
@@ -173,12 +176,19 @@ const rpc = { async call(_base, method, payload, signal) {
     }
     return { ok: true, value: { path: payload.path, source: savedFiles.get(payload.path) || '', version: versionOf(payload.path), eol: 'LF', bom: false } }
   }
+  if (method === 'world-vscode-pb-api/catalog' && window.__worldRuntimeCatalog) return {ok:true,value:await window.__worldRuntimeCatalog(payload)}
+  if (method.startsWith('world-vscode-pb-baseline/') && window.__worldPbBaseline) return {ok:true,value:await window.__worldPbBaseline(method.split('/').at(-1),payload)}
+  if (method.startsWith('world-pb-packages/') && window.__worldPkgCall) return {ok:true,value:await window.__worldPkgCall(method.split('/').pop(),payload)}
   if (method.startsWith('world-vscode-pb/') && window.__worldPbAction) return { ok: true, value: await window.__worldPbAction(method.split('/').at(-1), payload) }
   if (method.startsWith('world-vscode-roots/') && window.__worldRootsCall) {
     try { return { ok: true, value: await window.__worldRootsCall(method.split('/').at(-1), payload) } }
     catch (error) { return { ok: false, error: { message: error.message, code: error.code } } }
   }
-  if (['pbnpm-pbd-project/open', 'pbnpm-pbd-project/application'].includes(method) && window.__worldPbdCall) {
+  if (/^pbnpm(?:-pbd)?-project\/(?:list|open|set-version)$/.test(method) && window.__worldRegisterCall) {
+    const custom = await window.__worldRegisterCall(method, payload)
+    if (custom != null) return custom
+  }
+  if (['pbnpm-project/open', 'pbnpm-pbd-project/open', 'pbnpm-project/application', 'pbnpm-pbd-project/application'].includes(method) && window.__worldPbdCall) {
     return window.__worldPbdCall(method.split('/').at(-1), payload)
   }
   if (method === 'world-vscode-source/list' && window.__worldWorkspaceList) {
@@ -207,7 +217,7 @@ const rpc = { async call(_base, method, payload, signal) {
     fileVersions.set(payload.path, 'v2')
     return { ok: true, value: { path: payload.path, source: payload.source, version: 'v2' } }
   }
-  if (method === 'world-vscode-source/reveal') return { ok: true, value: { path: payload.path } }
+  if (method === 'world-vscode-source/download-file') return { ok:true, value:{ name:'README.md', data:'AP8R' } }
   if (method.startsWith('world-vscode-git/')) return gitRpc(method.slice('world-vscode-git/'.length), payload)
   if (method === 'world-vscode-sessions/resolve')
     return { ok: true, value: { workspaceId: payload.root === '/workspace' ? 'ws-main' : '' } }
@@ -296,6 +306,7 @@ const gitCommits = [
 ]
 function gitRpc(operation, payload) {
   if (window.__worldGitCall) return window.__worldGitCall(operation, payload)
+  if (operation === 'index-base') return { ok: true, value: { source: window.__worldIndexSource?.(payload.path) ?? null } }
   if (operation === 'commit-files') return { ok: true, value: { commit: payload.commit, parent: null, merge: false,
     files: [{ path: 'src/main.js', from: '', status: 'M' }], truncated: false } }
   if (operation === 'commit-diff') return gitRpc('diff', { ...payload, staged: true })
@@ -352,13 +363,29 @@ const sideEntries = [
 ]
 const renderSlot = (name, _owner, opts) => name === 'world.assistant.conversation'
   ? conversationFixture.renderSlot(name)
+  : name === 'world.vscode.directoryFlow' ? (slotEntries.has(name)
+    ? React.createElement(slotEntries.get(name).component, { ..._owner, ...slotEntries.get(name).options.inject?.() }) : opts?.fallback)
   : pluginFixtures.has(opts?.entryKey) ? React.createElement(pluginFixtures.get(opts.entryKey), { rpc })
   : React.createElement('div', {
   className: 'world-plugin-test-page', 'data-world-plugin-page': opts?.entryKey,
 }, `插件页面：${opts?.entryKey}`)
 
+const directoryListeners = new Set()
+let hostDirectoryEntry
 const layoutCalls = []
-apply({
+const clientModule = id => window.__worldBuiltModules?.get(id)?.factory(name => {
+  if (name === 'react') return React
+  if (name === 'react-dom') return ReactDOM
+  throw new Error('Unknown client dependency ' + name)
+})
+const desktopClient = clientModule('@local/dsh-world')
+let editorService, releasePowerBuilder
+function enablePowerBuilder() {
+  const install = clientModule('@local/dsh-world-vscode-pb')?.apply || applyPowerBuilder
+  install({worldVscode: editorService, connection:{rpc}, effect(start) { releasePowerBuilder = start() }})
+}
+;(desktopClient?.apply || apply)({
+  provide(name, value) { if (name === 'worldVscode') editorService = value; return () => {} },
   sessions, remote, connection: { rpc },
   // 只能在 DSH 窗口里打开的宿主页面（插件管理）走 layout.selectPanel，这里记下来给断言用。
   layout: { selectPanel: id => layoutCalls.push(id) },
@@ -371,7 +398,7 @@ apply({
     inject(name, resolve) {
       const value = resolve()
       if (name === 'shell.overlay') overlay = value
-      if (typeof value === 'function' && ['world.app.page', 'world.vscode.document'].includes(name)) effects.push(value)
+      if (typeof value === 'function' && ['world.app.page', 'world.vscode.document', 'world.vscode.directoryFlow'].includes(name)) effects.push(value)
       return value
     },
     register(options, component) {
@@ -386,19 +413,25 @@ apply({
       dispose.component = component
       return dispose
     },
-    subscribe() { return () => {} },
+    subscribe(name, fn) {
+      if (name !== 'workspace.picker.directoryFlow') return () => {}
+      directoryListeners.add(fn); return () => directoryListeners.delete(fn)
+    },
     entries(name) { return name === 'main' ? mainEntries : name === 'sidebar.panellist' ? sideEntries : [] },
-    entriesOfSlot(name) { return name === 'main' ? mainEntries : name === 'sidebar.panellist' ? sideEntries : [] },
+    entriesOfSlot(name) { if (name === 'workspace.picker.directoryFlow') return hostDirectoryEntry ? [hostDirectoryEntry] : []; return name === 'main' ? mainEntries : name === 'sidebar.panellist' ? sideEntries : [] },
   },
 })
 
+if (!window.__worldWithoutPB) enablePowerBuilder()
 conversationFixture = createConversationFixture({ entries: slotEntries, mainSessionId: () => mainSessionId,
   subscribeSlots: listener => { slotListeners.add(listener); return () => slotListeners.delete(listener) },
   subscribeMain: listener => { mainSessionListeners.add(listener); return () => mainSessionListeners.delete(listener) } })
 sessions.retain = conversationFixture.retain
 const root = createRoot(document.getElementById('overlay-root'))
-root.render(React.createElement(overlay.component, { ...overlay.options.inject(), renderSlot, SessionProvider: conversationFixture.SessionProvider }))
+root.render(React.createElement(overlay.component, { ...overlay.options.inject(), renderSlot, renderFactorySlot: (name, props, opts) => window.__workspaceFactory?.(name, props) ?? opts?.fallback, SessionProvider: conversationFixture.SessionProvider }))
 window.__worldTesting = {
+  React, ReactDOM, enablePowerBuilder, disablePowerBuilder: () => releasePowerBuilder?.(),
+  setDirectoryEntry(entry) { hostDirectoryEntry = entry; for (const notify of directoryListeners) notify() },
   calls,
   layoutCalls,
   files: () => Object.fromEntries(savedFiles),
@@ -409,8 +442,9 @@ window.__worldTesting = {
   sessionCreates,
   sessionRows,
   projectionRefreshes,
+  publishSessions,
   renderPlugin(key, component) { pluginFixtures.set(key, component) },
   setFile(path, source) { savedFiles.set(path, source); fileVersions.set(path, `v${(Number(fileVersions.get(path)?.slice(1)) || 1) + 1}`) },
   switchMain(id) { mainSessionId = id; for (const listener of mainSessionListeners) listener(); publishSessions() },
-  dispose() { root.unmount(); conversationFixture.dispose(); effects.forEach(cleanup => cleanup()) },
+  dispose() { root.unmount(); releasePowerBuilder?.(); conversationFixture.dispose(); effects.forEach(cleanup => cleanup()) },
 }

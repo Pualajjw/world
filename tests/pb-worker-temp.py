@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 # The bundled interpreter intentionally omits unittest/mock.
-worker = runpy.run_path(os.path.join(os.path.dirname(__file__), '..', 'pb-project.py'))
+worker = runpy.run_path(os.path.join(os.path.dirname(__file__), '..', 'world-vscode-pb', 'pb-project.py'))
 
 
 def main():

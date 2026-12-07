@@ -1,6 +1,7 @@
+import { vscodeExtensions } from './vscode-extensions.js'
 import { StateEffect } from '@codemirror/state'
 import { Decoration, ViewPlugin } from '@codemirror/view'
-import { syntaxLine, powerScriptPass } from './highlight.js'
+import { syntaxLine } from './highlight.js'
 
 const STEP = 128, repaint = StateEffect.define(), marks = new Map()
 const mark = type => {
@@ -40,6 +41,19 @@ export function viewportHighlight(language) {
       }
       if (update.docChanged || update.viewportChanged) this.schedule()
     }
+    // A context click can precede the deferred repaint. Inspect the live document,
+    // resuming from the same lexing checkpoints rather than trusting a stale DOM span.
+    tokenTypeAt(pos) {
+      const doc = this.view.state.doc, line = doc.lineAt(pos)
+      const slot = Math.min(this.checkpoints.length - 1, Math.floor((line.number - 1) / STEP))
+      const state = {...this.checkpoints[slot]}
+      for (const text of doc.iterLines(slot * STEP + 1, line.number)) syntaxLine(text, language, state)
+      let end = line.from
+      for (const token of syntaxLine(line.text, language, state)) {
+        end += token.text.length
+        if (pos < end) return token.type
+      }
+    }
     schedule() {
       clearTimeout(this.timer)
       const view = this.view, doc = view.state.doc, ranges = view.visibleRanges
@@ -48,7 +62,7 @@ export function viewportHighlight(language) {
       const slot = Math.min(this.checkpoints.length - 1, Math.floor((first - 1) / STEP))
       const state = { ...this.checkpoints[slot] }, result = []
       // Keep one viewport plus its checkpoint prefix, not every line crossed on a far scroll.
-      const pass = language === 'powerbuilder' ? powerScriptPass(this.pbRows) : null
+      const pass = language === 'powerbuilder' ? vscodeExtensions.getSnapshot()?.language.powerScriptPass(this.pbRows) : null
       const cacheFrom = first - STEP
       let n = slot * STEP + 1, idx = 0
       const paint = () => {

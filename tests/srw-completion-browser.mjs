@@ -32,6 +32,16 @@ try {
   const open=async name=>await editor.getByRole('button',{name,exact:true}).dblclick()
   const replace=async text=>{await body.focus(); await body.press('Control+a'); await page.keyboard.insertText(text)}
   await open('n_test.sru')
+  await replace('leftRight'); await body.press('Home')
+  for (let i=0; i<4; i++) await body.press('ArrowRight')
+  await body.press('Tab'); assert.equal(await body.innerText(),'left  Right')
+  await body.press('Control+z'); assert.equal(await body.innerText(),'leftRight')
+  await replace('return 1\nreturn 2'); await body.press('Control+a')
+  await body.press('Control+k'); await body.press('Control+c')
+  assert.equal(await body.innerText(),'// return 1\n// return 2')
+  await body.press('Control+Slash'); assert.equal(await body.innerText(),'return 1\nreturn 2')
+  await body.press('Control+z'); await body.press('Control+k'); await body.press('Control+u')
+  assert.equal(await body.innerText(),'return 1\nreturn 2')
   // A real Ctrl+Space on a blank body, then the physical Space key as reported by Windows IMEs.
   await body.press('Control+a'); await body.press('Backspace'); await body.press('Control+Space'); await list.waitFor()
   await body.press('Escape'); await list.waitFor({state:'hidden'})

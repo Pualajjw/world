@@ -2,6 +2,7 @@
  * Phone entry: a pairing key kept on disk so the QR survives a restart, plus a cached
  * upstream cookie per phone. The phone only ever holds the world key, never DSH credentials.
  */
+import { NOVNC_RELAY_PATH } from './browser-frame.js'
 import http from 'node:http'
 import https from 'node:https'
 import { isIP } from 'node:net'
@@ -282,7 +283,7 @@ function createMobileListener({ connection, webServer, chat, config = {}, interf
       } else reply(res, 401, '请重新扫描电脑上的二维码。')
       return
     }
-    if (url.pathname.startsWith('/api/world-mobile/') || url.pathname === '/connect' || url.searchParams.has('token')) { reply(res, 403, 'Forbidden'); return }
+    if (url.pathname.startsWith('/api/world-mobile/') || url.pathname.startsWith('/api/world-power/') || url.pathname === '/connect' || url.searchParams.has('token')) { reply(res, 403, 'Forbidden'); return }
     if (url.pathname.startsWith(PREFIX + 'lan-chat/')) {
       const info = await chat()
       const target = new URL(`http://127.0.0.1:${info.port}/`)
@@ -300,13 +301,13 @@ function createMobileListener({ connection, webServer, chat, config = {}, interf
   async function upgrade(req, socket, head) {
     socket.on('error', () => {})
     const refuse = () => { if (!socket.destroyed) socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n') }
-    if (!trusted(req) || req.url !== '/api/remote.mux' || req.headers.upgrade?.toLowerCase() !== 'websocket') return refuse()
+    if (!trusted(req) || !['/api/remote.mux', NOVNC_RELAY_PATH].includes(req.url) || req.headers.upgrade?.toLowerCase() !== 'websocket') return refuse()
     const token = cookieValue(req)
     if (!equal(token, await currentToken())) return refuse()
     let session
     try { session = await ensureSession(token) } catch { return refuse() }
     if (socket.destroyed) return
-    proxy.upgrade(req, socket, head, new URL('/api/remote.mux', upstream), session)
+    proxy.upgrade(req, socket, head, new URL(req.url, upstream), session)
   }
   async function start() {
     if (stopped) throw failure('手机连接服务已停止。')

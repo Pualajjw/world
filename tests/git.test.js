@@ -41,14 +41,14 @@ function createSubprocess() {
         })
         return { readFrom: () => ({ text: bytes.toString('utf8'), lossy }) }
       }
-      const stdout = collect(child.stdout, spec.stdio.stdout.maxBytes)
+      const stdout = spec.stdio.stdout === 'pipe' ? undefined : collect(child.stdout, spec.stdio.stdout.maxBytes)
       const stderr = collect(child.stderr, spec.stdio.stderr.maxBytes)
       const done = new Promise(resolve => {
         child.on('error', error => resolve({ exitCode: null, signal: 'error', error }))
         child.on('close', (code, signal) => resolve({ exitCode: code, signal }))
       })
       const handle = {
-        done,
+        stdout: child.stdout, done,
         collected: {
           stdout, stderr,
         },

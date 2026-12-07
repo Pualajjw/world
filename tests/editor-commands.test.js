@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { commentPrefixOf, duplicateLineBlock, moveLineBlock, toggleCommentBlock } from '../editor-commands.js'
+import { EditorState } from '@codemirror/state'
+import { commentLines, commentPrefixOf, duplicateLineBlock, moveLineBlock, sourceTabKey } from '../editor-commands.js'
 
 /**
  * 命令同时返回整份结果和「只覆盖变化区间」的 from/to/text。
@@ -48,19 +49,50 @@ test('duplicating a block puts the caret in the copy below', () => {
   assert.equal(result.from, result.to)
 })
 
-test('comment toggling follows indent and skips blank lines', () => {
-  // 加注释：写在缩进之后，空行不动
-  check('  a\n\n  b', toggleCommentBlock('  a\n\n  b', 3, 3, '//'), { value: '  // a\n\n  b', start: 6, end: 6 })
-  // 全是注释 → 去掉，连同后面那一个空格
-  check('  // a\n  // b', toggleCommentBlock('  // a\n  // b', 4, 10, '//'), { value: '  a\n  b', start: 1, end: 7 })
-  // 混着来：只要有一行没注释就整体加注释
-  check('// a\nb', toggleCommentBlock('// a\nb', 0, 6, '//'), { value: '// // a\n// b', start: 3, end: 9 })
-  // 没有注释符的语言、或整块都是空行：不动
-  assert.equal(toggleCommentBlock('a', 0, 1, ''), null)
-  assert.equal(toggleCommentBlock('\n\n', 0, 2, '//'), null)
-  // 缩进用 4 个空格时，注释符仍然贴在缩进后面
-  check('    const a = 1', toggleCommentBlock('    const a = 1', 4, 4, '//'),
-    { value: '    // const a = 1', start: 7, end: 7 })
+function target(doc, anchor, head = anchor) {
+  const editor = { state: EditorState.create({ doc, selection: {anchor, head} }), dispatch: tr => { editor.state = tr.state } }
+  return editor
+}
+
+test('toggle restores mixed comments, indentation, blank lines and a backward selection ending at the next line start', () => {
+  const doc = '    a\n\n\t// b\nc'
+  const editor = target(doc, doc.indexOf('c'), 3), before = editor.state.selection
+  commentLines(editor, '//', 'toggle')
+  assert.equal(editor.state.doc.toString(), '    // a\n\n\t// // b\nc')
+  assert.equal(editor.state.selection.main.anchor, editor.state.doc.length - 1)
+  commentLines(editor, '//', 'toggle')
+  assert.equal(editor.state.doc.toString(), doc)
+  assert.ok(editor.state.selection.eq(before))
+  assert.equal(commentLines(target('a', 0), '', 'toggle'), false)
+  assert.equal(commentLines(target(' \n\n', 0, 3), '//', 'toggle'), false)
+})
+
+test('add and remove work independently on mixed selections and a single caret', () => {
+  const editor = target('  a\n # b', 0, 8)
+  commentLines(editor, '#', 'add')
+  assert.equal(editor.state.doc.toString(), '  # a\n # b')
+  assert.equal(commentLines(editor, '#', 'add'), false)
+  commentLines(editor, '#', 'remove')
+  assert.equal(editor.state.doc.toString(), '  a\n b')
+  assert.equal(commentLines(editor, '#', 'remove'), false)
+  const caret = target('    select', 4)
+  commentLines(caret, '--', 'add')
+  assert.equal(caret.state.selection.main.head, 7)
+  commentLines(caret, '--', 'remove')
+  assert.equal(caret.state.selection.main.head, 4)
+})
+
+test('Tab inserts at a caret and indents only selected lines', () => {
+  const caret = target('leftRight', 4)
+  sourceTabKey.run(caret)
+  assert.equal(caret.state.doc.toString(), 'left  Right')
+  assert.equal(caret.state.selection.main.head, 6)
+  const selected = target('one\ntwo\nthree', 8, 1)
+  sourceTabKey.run(selected)
+  assert.equal(selected.state.doc.toString(), '  one\n  two\nthree')
+  sourceTabKey.shift(selected)
+  assert.equal(selected.state.doc.toString(), 'one\ntwo\nthree')
+  assert.equal(selected.state.selection.main.anchor, 8)
 })
 
 test('comment prefixes only cover languages with line comments', () => {

@@ -1,8 +1,9 @@
+import './pb-language-fixture.js'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Text } from '@codemirror/state'
-import { indexMarkdownTests, scheduleTestIndex } from '../vscode-test-index.js'
-import { markdownTestBlocks } from '../highlight.js'
+import { indexMarkdownTests, scheduleTestIndex } from '../world-vscode-pb/vscode-test-index.js'
+import { markdownTestBlocks } from '../world-vscode-pb/powerscript.js'
 
 const drain = index => { for (;;) {const step = index.next(); if (step.done) return step.value} }
 test('large Markdown reuses unchanged leaves but invalidates changed lexical context', t => {

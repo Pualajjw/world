@@ -51,7 +51,7 @@ export function createConversationFixture({ entries, mainSessionId, subscribeMai
       sent.push({ sessionId: id, text: state.draft })
       publish(id, { draft: '', messages: [...state.messages, { id: `sent-${sent.length}`, role: 'user', text: state.draft }] })
     }
-    return h('div', { 'data-fixture-composer': id },
+    return h('div', { 'data-composer-seat': '', 'data-fixture-composer': id },
       h('textarea', { ref, 'aria-label': 'DSH 原生输入框夹具', value: state.draft,
         onChange: event => publish(id, { draft: event.target.value }),
         onKeyDown: event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send() } } }),

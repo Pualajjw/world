@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { parseGitDiff } from './git-diff.js'
 
 const MAX_OUTPUT = 256 * 1024
+const MAX_BASE_BYTES = 2 * 1024 * 1024
 const MAX_STATUS = 400
 const MAX_COMMITS = 20
 const MAX_MESSAGE = 4000
@@ -84,7 +85,7 @@ export function createVscodeGit(ctx, { FsError, subprocess }) {
     } finally { await handle.close() }
   }
 
-  async function run(argv, { cwd, signal, timeout, input }) {
+  async function run(argv, { cwd, signal, timeout, input, byteLimit }) {
     const active = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal
     active.throwIfAborted()
     let timedOut = false
@@ -97,7 +98,7 @@ export function createVscodeGit(ctx, { FsError, subprocess }) {
           GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_PAGER: 'cat',
           GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C',
         },
-        stdio: { stdin: input === undefined ? 'ignore' : { data: input }, stdout: { maxBytes: MAX_OUTPUT }, stderr: { maxBytes: MAX_OUTPUT } },
+        stdio: { stdin: input === undefined ? 'ignore' : { data: input }, stdout: byteLimit === undefined ? { maxBytes: MAX_OUTPUT } : 'pipe', stderr: { maxBytes: MAX_OUTPUT } },
       })
     } catch (error) {
       fail(`无法启动 git：${String(error?.message || error)}`, 'GIT_UNAVAILABLE')
@@ -105,12 +106,13 @@ export function createVscodeGit(ctx, { FsError, subprocess }) {
     running.add(handle)
     const timer = setTimeout(() => { timedOut = true; handle.terminate() }, timeout)
     try {
-      const result = await handle.done
+      const [result, raw] = await Promise.all([handle.done, byteLimit === undefined ? null : readBytes(handle.stdout, byteLimit)])
+      const output = handle.collected.stdout?.readFrom(0)
       return {
         code: result.exitCode, signal: result.signal,
-        stdout: handle.collected.stdout.readFrom(0).text,
+        stdout: output?.text ?? '', bytes: raw?.bytes,
         stderr: handle.collected.stderr.readFrom(0).text,
-        lossy: handle.collected.stdout.readFrom(0).lossy,
+        lossy: raw?.truncated ?? output?.lossy,
         timedOut,
       }
     } finally {
@@ -119,6 +121,49 @@ export function createVscodeGit(ctx, { FsError, subprocess }) {
       await handle.waitForExit()
       running.delete(handle)
     }
+  }
+
+  // The normal subprocess collector decodes as UTF-8. Drain the raw pipe instead for
+  // file contents, retaining a bounded prefix (never apply a clipped patch).
+  async function readBytes(stream, limit) {
+    const chunks = []; let length = 0
+    for await (const chunk of stream) {
+      if (length < limit) chunks.push(chunk.subarray(0, limit - length))
+      length += chunk.length
+    }
+    return { bytes: Buffer.concat(chunks), truncated: length > limit }
+  }
+
+  function decode(bytes, preserveBOM = false) {
+    for (const encoding of ['utf-8', 'gbk']) {
+      try { return { text: new TextDecoder(encoding, { fatal: true, ignoreBOM: preserveBOM }).decode(bytes), encoding } }
+      catch { /* Try the legacy PowerBuilder encoding. */ }
+    }
+    return { text: bytes.toString('utf8'), encoding: null }
+  }
+
+  function decodePatch(result) {
+    // If the byte cap splits a multi-byte character, don't let that partial last
+    // line determine the encoding for the entire patch.
+    const bytes = result.lossy ? result.bytes.subarray(0, result.bytes.lastIndexOf(10) + 1) : result.bytes
+    return decode(bytes, true)
+  }
+
+  async function indexBase(cwd, payload, signal) {
+    const [path] = normalizePaths([payload.path])
+    const options = { cwd, signal, timeout: TIMEOUT.diff }
+    // Relative to the opened folder, including when cwd is a subdirectory of the repo.
+    const entry = await must(['git', '--no-replace-objects', '--literal-pathspecs', 'ls-files', '-z',
+      '--format=%(objectmode) %(objectname) %(stage) %(objectsize)%x09%(path)', '--', path], options)
+    const match = !entry.lossy && /^100(?:644|755) ([a-f0-9]{40}|[a-f0-9]{64}) 0 (\d+)\t([^\0]+)\0$/u.exec(entry.stdout)
+    if (!match || match[3] !== path || Number(match[2]) > MAX_BASE_BYTES) return { source: null }
+    const blob = match[1]
+    if (payload.knownBlob === blob) return { unchanged: true, blob }
+    const { bytes, lossy } = await must(['git', '--no-replace-objects', 'cat-file', 'blob', blob], { ...options, byteLimit: Number(match[2]) })
+    if (lossy || bytes.length !== Number(match[2])) return { source: null }
+    const { text, encoding } = decode(bytes)
+    const source = encoding && !/[\x00-\x08\x0b\x0c\x0e-\x1f]/u.test(text) ? text.replace(/\r\n?/gu, '\n') : null
+    return source !== null && typeof payload.knownBlob === 'string' ? { source, blob } : { source }
   }
 
   /** Run a command that must succeed, or fail with git's own wording. */
@@ -194,21 +239,21 @@ export function createVscodeGit(ctx, { FsError, subprocess }) {
       if (paths.length !== 1) fail('一次只能查看一个文件的 Diff。', 'GIT_INVALID_PATH')
       // --no-index 把未跟踪文件当成「从空文件新增」；有差异时退出码是 1，不是失败
       result = await run(['git', '--literal-pathspecs', 'diff', '--no-index', ...DIFF_OPTIONS, '--', '/dev/null', paths[0]],
-        { cwd: root, signal, timeout: TIMEOUT.diff })
+        { cwd: root, signal, timeout: TIMEOUT.diff, byteLimit: MAX_OUTPUT })
       if (result.signal || result.timedOut) fail('读取 Diff 超时。', 'GIT_TIMEOUT')
       if (result.code !== 0 && result.code !== 1) fail(gitFailure(result.stderr, result.stdout), 'GIT_FAILED')
     } else {
       result = await run(['git', '--literal-pathspecs', 'diff', ...(staged ? ['--cached'] : []), ...DIFF_OPTIONS, '--', ...paths],
-        { cwd: root, signal, timeout: TIMEOUT.diff })
+        { cwd: root, signal, timeout: TIMEOUT.diff, byteLimit: MAX_OUTPUT })
       if (result.signal || result.timedOut) fail('读取 Diff 超时。', 'GIT_TIMEOUT')
       if (result.code !== 0) fail(gitFailure(result.stderr, result.stdout), 'GIT_FAILED')
     }
-    const patch = result.stdout, parsed = parseGitDiff(patch)
+    const { text: patch, encoding } = decodePatch(result), parsed = parseGitDiff(patch)
     return {
       paths, staged, untracked,
       patch,
       snapshot: createHash('sha256').update(JSON.stringify({ paths, staged, patch })).digest('hex'),
-      canStageHunks: !result.lossy && !untracked && parsed.canApply,
+      canStageHunks: !result.lossy && !untracked && encoding === 'utf-8' && parsed.canApply,
       hunkCount: parsed.hunks.length,
       truncated: Boolean(result.lossy),
     }
@@ -341,8 +386,8 @@ export function createVscodeGit(ctx, { FsError, subprocess }) {
     const info = await commitInfo(root, payload.commit, signal)
     const argv = info.parent ? ['git', '--literal-pathspecs', 'diff', ...DIFF_OPTIONS, '--find-renames', info.parent, info.commit, '--', ...paths]
       : ['git', '--literal-pathspecs', 'diff-tree', '--root', '--no-commit-id', '-r', '-p', ...DIFF_OPTIONS, '--find-renames', info.commit, '--', ...paths]
-    const result = await must(argv, { cwd: root, signal, timeout: TIMEOUT.diff })
-    return { ...info, paths, patch: result.stdout, truncated: Boolean(result.lossy), canStageHunks: false }
+    const result = await must(argv, { cwd: root, signal, timeout: TIMEOUT.diff, byteLimit: MAX_OUTPUT })
+    return { ...info, paths, patch: decodePatch(result).text, truncated: Boolean(result.lossy), canStageHunks: false }
   }
 
   async function discardPlan(root, payload, signal) {
@@ -381,12 +426,13 @@ export function createVscodeGit(ctx, { FsError, subprocess }) {
   }
 
   async function call(operation, payload, signal) {
-    if (!['status', 'diff', 'log', 'commit-files', 'commit-diff', 'prepare-discard'].includes(operation) && !MUTATIONS.has(operation)) fail('不支持的 Git 操作。', 'GIT_FAILED')
+    if (!['status', 'index-base', 'diff', 'log', 'commit-files', 'commit-diff', 'prepare-discard'].includes(operation) && !MUTATIONS.has(operation)) fail('不支持的 Git 操作。', 'GIT_FAILED')
     const active = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal
     const task = (async () => {
       active.throwIfAborted()
       const { session, cwd } = await scopeFor(payload, active)
       if (operation === 'status') return readStatus(cwd, active)
+      if (operation === 'index-base') return indexBase(cwd, payload, active)
       const root = await requireRoot({ signal: active, cwd })
       // Diff 是只读的：只读模式下也能看，不经过 assertWritable
       if (operation === 'diff') return readDiff(root, payload, active)

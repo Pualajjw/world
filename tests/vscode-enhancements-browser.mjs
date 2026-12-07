@@ -16,14 +16,20 @@ const shortcutBundle = await build({ ...options, stdin: { resolveDir: root, cont
   window.__hostFileCalls = 0
   registry.register({id:'workspace.files',label:()=> '宿主文件',aliases:[],defaults:{'desktop:windows':{code:'KeyP',modifiers:['primary']}},
     regions:['page','editable','terminal'],modals:[],resolve:()=>({status:'handled',run:()=>{window.__hostFileCalls++}})})
+  window.__hostCommentKeys = []
+  for (const [code,id] of [['Slash','shortcuts.open'],['KeyK','session.search']]) {
+    registry.register({id,label:()=>id,aliases:[],defaults:{'desktop:windows':{code,modifiers:['primary']}},
+      regions:['page','editable'],modals:[],resolve:()=>({status:'handled',run:()=>window.__hostCommentKeys.push(code)})})
+  }
   window.__worldShortcuts = { platform:'windows', registerFixed: command => registry.registerFixed(command) }
   window.__shortcutRegistry = registry
   window.addEventListener('keydown', event => {
-    if (!event.ctrlKey || event.code !== 'KeyP') return
-    const row = registry.catalog.getSnapshot()[0]
+    if (!event.ctrlKey || event.shiftKey || event.altKey) return
+    const row = registry.catalog.getSnapshot().find(row => row.binding?.code === event.code)
+    if (!row) return
     if (row.issue || row.conflicts.length) return
     event.preventDefault(); event.stopImmediatePropagation()
-    registry.dispatch({code:'KeyP',control:true,alt:false,shift:false,meta:false,repeat:false,composing:false,defaultPrevented:false},
+    registry.dispatch({code:event.code,control:true,alt:false,shift:false,meta:false,repeat:false,composing:false,defaultPrevented:false},
       {region:'editable',modal:null,target:document.activeElement},()=>{})
   },true)
 ` } })
@@ -125,6 +131,17 @@ try {
   assert.equal(await mainInput.inputValue(), '// const a = 1\nconst b = 2', 'Ctrl+/ 注释当前行')
   await page.keyboard.press('Control+Slash')
   assert.equal(await mainInput.inputValue(), 'const a = 1\nconst b = 2', '再按一次取消注释')
+  await mainInput.press('Control+a')
+  await mainInput.press('Control+k'); await mainInput.press('Control+c')
+  assert.equal(await mainInput.inputValue(), '// const a = 1\n// const b = 2')
+  await mainInput.press('Control+k'); await mainInput.press('Control+u')
+  assert.equal(await mainInput.inputValue(), 'const a = 1\nconst b = 2')
+  await mainInput.press('Control+Home'); await mainInput.press('ArrowRight'); await mainInput.press('Tab')
+  assert.equal(await mainInput.inputValue(), 'c  onst a = 1\nconst b = 2')
+  assert.deepEqual(await page.evaluate(() => window.__hostCommentKeys), [])
+  await editor.getByRole('button', { name: 'src', exact: true }).focus()
+  await page.keyboard.press('Control+Slash')
+  assert.deepEqual(await page.evaluate(() => window.__hostCommentKeys), ['Slash'])
   await mainInput.fill('// preserved draft')
   await page.keyboard.press('Control+p')
   await editor.locator('.world-vscode-quickopen').waitFor()

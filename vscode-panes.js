@@ -1,7 +1,7 @@
 import React from 'react'
 import { createPortal } from 'react-dom'
 import { movePreservingState } from './window-docking.js'
-import { groupsOf, paneBounds, paneRatioLimit, splitBounds, tabGroupOf } from './vscode-layout.js'
+import { closestPaneEdge, groupsOf, paneBounds, paneRatioLimit, splitBounds, tabGroupOf } from './vscode-layout.js'
 
 const h = React.createElement
 const KEY_STEP = 0.03
@@ -123,6 +123,53 @@ function PaneSash({ splitter, onRatio, onReset }) {
     onDoubleClick: () => onReset ? onReset(splitter.path) : onRatio(splitter.path, 0.5),
     onKeyDown: keyDown,
   })
+}
+
+/** Hit-test the pane under the pointer, not its capture target. Never cross painter/window boundaries. */
+export function PainterPaneGrip({ disabled, onPreview, onMove }) {
+  const drag = React.useRef(null)
+  const cancel = () => drag.current?.abort()
+  React.useEffect(() => cancel, [])
+  const destination = e => {
+    const source = e.currentTarget.closest('[data-world-pane]')
+    const hit = document.elementFromPoint(e.clientX, e.clientY)
+    let pane = hit?.closest('[data-world-pane]')
+    // The window resize handle overlays the outermost pixels even during pointer capture.
+    if (hit?.matches('.world-vscode-resize') && hit.closest('.world-vscode-window') === source.closest('.world-vscode-window')) {
+      pane = document.elementsFromPoint(e.clientX, e.clientY).find(node => node.parentElement === source.parentElement && node.hasAttribute('data-world-pane'))
+    }
+    if (!pane || source === pane || source.parentElement !== pane.parentElement) return null
+    return { tab: pane.dataset.worldPane, edge: closestPaneEdge(pane.getBoundingClientRect(), e.clientX, e.clientY) }
+  }
+  return h('button', { type: 'button', className: 'world-srw-pane-grip', disabled, 'aria-label': '拖动分栏',
+    title: '拖到另一分栏的上、下、左或右边缘',
+    onPointerDown: e => {
+      if (e.button !== 0 || drag.current) return
+      e.preventDefault()
+      const node = e.currentTarget, id = e.pointerId, controller = new AbortController()
+      node.setPointerCapture(id)
+      drag.current = controller
+      controller.signal.addEventListener('abort', () => {
+        drag.current = null
+        if (node.hasPointerCapture(id)) node.releasePointerCapture(id)
+        onPreview(null)
+      }, { once: true })
+      window.addEventListener('blur', cancel, { signal: controller.signal })
+      window.addEventListener('keydown', event => { if (event.key === 'Escape') cancel() }, { signal: controller.signal })
+    },
+    onPointerMove: e => {
+      if (!drag.current || !e.currentTarget.hasPointerCapture(e.pointerId)) return
+      const dest = destination(e)
+      onPreview(prev => prev?.tab === dest?.tab && prev?.edge === dest?.edge ? prev : dest)
+    },
+    onPointerUp: e => {
+      if (!drag.current || !e.currentTarget.hasPointerCapture(e.pointerId)) return
+      const dest = destination(e)
+      cancel()
+      if (dest) onMove(dest.tab, dest.edge)
+    },
+    onLostPointerCapture: cancel, onPointerCancel: cancel,
+  }, '⠿')
 }
 
 export function PaneLayout({ layout, mounts, surface, active, preview, onRatio, strip, scope, nested, onReset }) {

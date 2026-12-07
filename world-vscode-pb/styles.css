@@ -1,0 +1,309 @@
+body[data-world-theme="light"] .world-srw-view dd { background: #fff; color: #17233c; border-color: #d5dbea; }
+body[data-world-theme="light"] .world-srw-panes .cm-tooltip:is(.world-srw-suggestions, .world-srw-signature, .cm-tooltip-hover:has(.world-srw-definition)),
+body[data-world-theme="light"] .world-srw-view select option { color: #17233c; background: #fff; }
+
+/* PB painter: these are standard editor strips, placed below only inside a design group. */
+.world-srw-panes > .world-vscode-pane > .world-vscode-tabs { order: 1; }
+/* 设计组的标签是视图切换条，不是文件标签：矮 8px；所有标签等宽，切页时不再因为
+   当前标签按 max-content 撑开而整条重排（眼睛刚记住的位置就挪了）。 */
+.world-srw-panes { --vscode-tabs-h: 28px; }
+.world-srw-panes > .world-vscode-pane > .world-vscode-tabs { height: 28px; }
+.world-srw-panes .world-vscode-tab,
+.world-srw-panes .world-vscode-tab.active,
+.world-srw-panes .world-vscode-tab.is-current {
+  flex: 1 1 0; box-sizing: border-box; min-width: 64px; max-width: 200px; width: auto; position: relative; padding: 0 20px 0 7px;
+}
+.world-srw-panes .world-vscode-tab-name { font-size: 11px; }
+.world-srw-panes .world-vscode-tab-icon { display: none; }
+.world-srw-panes .world-vscode-tab-close { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); }
+/* 视图切换条的非活跃标签要读得清：普通文件标签的次要色在浅色下对比度只有 4.35，
+   低于 AA。设计组里换成主文字色/更亮的次要色，选中态再加一点字重区分层级。 */
+.world-srw-panes .world-vscode-tab:not(.active):not(.is-current) { color: #b9b9b9; }
+.world-srw-panes .world-vscode-tab.active .world-vscode-tab-name { font-weight: 600; }
+body[data-world-theme="light"] .world-srw-panes .world-vscode-tab:not(.active):not(.is-current) { color: #4a5568; }
+.world-srw-declare-hint { margin: 0 .6em .3em; opacity: .64; font-size: 11px; line-height: 1.5; }
+.world-srw-view { flex: 1; min-height: 0; min-width: 0; overflow: auto; font: menu; color: inherit; }
+/* 空状态提示只是说明文字：正文色在整片空白里太抢眼，压到 68% 当次要信息
+   （深 #949494 / 浅 #5d6677，对面板底都在 5:1 以上） */
+.world-srw-note { margin: .6em; color: color-mix(in srgb, currentColor 68%, transparent); }
+/* 分类栏是工具栏，不是第二排标签：给它自己的底边和间距，别和下面的内容糊成一片。
+   属性栏和声明栏（Global/Shared/Instance…）都是同一类东西，分隔线要一起有；
+   列表里的翻页 nav 不算，别给它也加一条线。 */
+.world-srw-view nav { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 4px 6px; }
+.world-srw-view > nav[aria-label$="分类"] { border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent); }
+.world-srw-view select { max-width: 100%; }
+.world-srw-view button:where(:not(.world-vscode-findbar *)), .world-srw-view select { color: inherit; background: transparent; border: 1px solid var(--world-line); font: inherit; cursor: pointer; }
+/* 设计组的右栏跟 VSCode 主题走，不再用 Canvas 系统色：深色窗口里它会亮成一张白纸 */
+.world-srw-panes .cm-tooltip:is(.world-srw-suggestions, .world-srw-signature, .cm-tooltip-hover:has(.world-srw-definition)),
+.world-srw-view select option { color: #ddd; background: #252526; }
+.world-srw-view button[aria-pressed=true]:where(:not(.world-vscode-findbar *)) {
+  box-shadow: inset 0 -2px var(--world-accent, #007acc);
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+.world-srw-row { display: block; width: 100%; text-align: left; overflow-wrap: anywhere; }
+/* 列表行原来零内边距、19px 高：首行直接贴着视图顶边，鼠标扫过也没有任何反馈。
+   行与行用 2px 间隙分开（不再每行套一个边框），选中行靠左侧强调条定位，八行里能一眼找到。 */
+.world-srw-view > div:has(> .world-srw-row) { display: flex; flex-direction: column; gap: 2px; padding: 4px 6px 6px; }
+.world-srw-view .world-srw-row { padding: 2px 7px; border-color: transparent; border-radius: 4px; }
+/* 键盘焦点在列表行上原来只有浏览器默认黑框：换成和全站一致的 1px 强调色内描边 */
+.world-srw-view .world-srw-row:focus-visible { outline: 1px solid var(--world-accent, #007acc); outline-offset: -1px; }
+.world-srw-view .world-srw-row:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+.world-srw-view .world-srw-row[aria-pressed=true] { box-shadow: inset 2px 0 var(--world-accent, #007acc); }
+/* 行内再分四段：来源、修饰、名字、行号。名字给正文色和字重，其余压到次要色——
+   一屏几十行时靠名字扫读，不必每行都从 owner 读起。 */
+.world-srw-view .world-srw-row { line-height: 1.45; }
+.world-srw-view .world-srw-owner, .world-srw-view .world-srw-kind { opacity: .62; }
+.world-srw-view .world-srw-name { font-weight: 600; }
+.world-srw-view .world-srw-line { margin-left: .4em; opacity: .55; font-size: 11px; font-variant-numeric: tabular-nums; }
+/* 属性表按两列排：左侧属性名、右侧值。窄栏里上下堆会把一屏挤成三四行一条。 */
+/* 属性分段：details/summary 原生折叠，展开状态由浏览器维持，不占 React 状态 */
+.world-srw-group { margin: 2px .5em; border: 1px solid color-mix(in srgb, currentColor 14%, transparent); border-radius: 4px; }
+.world-srw-group > summary { padding: 3px 6px; cursor: pointer; font-size: 11px; font-weight: 600; }
+.world-srw-group > summary > i { margin-left: 6px; font-style: normal; font-weight: 400; opacity: .6; }
+.world-srw-group > dl { margin: 0 .4em .4em; }
+.world-srw-view dl { margin: .5em; display: grid; grid-template-columns: minmax(64px, max-content) minmax(0, 1fr) 8px; gap: 3px 8px; align-items: center; }
+.world-srw-view dl > div { display: contents; }
+/* The desktop disables selection on every descendant. Only property text opts back in. */
+.world-srw-view.is-properties :is(dt, dd) { -webkit-user-select: text !important; user-select: text !important; cursor: text; }
+.world-srw-view dt { grid-column: 1; overflow-wrap: anywhere; }
+.world-srw-view dd { grid-column: 2; background: #252526; color: #ddd; border: 1px solid #3c3c3c; margin: 0; padding: 1px 3px; min-height: 1em; overflow-wrap: anywhere; }
+/* 布尔属性画成复选框：它是行内元素，baseline 下面留的空白会把这一行顶高 4px（19→23），
+   一整列属性就这一行不齐；改成块级。默认外观是系统灰/白，深色主题里一块白得扎眼，跟强调色走。 */
+.world-srw-view dd > input[type=checkbox] { display: block; margin: 1px 0; accent-color: var(--world-accent, #007acc); }
+/* 布尔属性的 dd 只装一个复选框：不要把它画成一整行输入框，否则像「空输入框里塞了个勾」 */
+.world-srw-view dd:has(> input[type=checkbox]) { border-color: transparent; background: none; padding-inline: 0; }
+.world-srw-code { margin: .5em; font-family: var(--vscode-editor-font-family, Consolas, monospace); user-select: text; }
+.world-srw-view.is-layout { background: #efefef; color: #111; }
+/* 画布缩放条：sticky 在画布顶部，不随窗口滚走；画布本身是浅色，按钮也固定浅色 */
+.world-srw-zoom {
+  position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 2px;
+  width: max-content; max-width: calc(100% - .6em); margin: .3em .3em 0; padding: 2px;
+  background: #f7f7f7; border: 1px solid #cfcfcf;
+}
+.world-srw-zoom button { min-width: 26px; height: 22px; padding: 0 6px; border-color: #c8c8c8; background: #fff; color: #333; }
+.world-srw-zoom button:disabled { opacity: .45; cursor: default; }
+/* 触屏上清单行和分类按钮都要够得着：桌面 18px 的行高在手机上几乎点不中 */
+.world-vscode-window.is-phone .world-srw-row { padding: 5px 6px; }
+/* 事件 / 函数列表在手机上折成两段：名字一行、来源与行号一行。
+   名字单独占行后能大一号、不跟 `public function integer` 抢那 340px；
+   整块仍是一只 44px 上下的按钮，拇指点得中。 */
+.world-vscode-window.is-phone .world-srw-view .world-srw-row { min-height: 44px; padding: 7px 10px; border-radius: 6px; }
+/* 控制列表只有一行文字：44px 的块要让它垂直居中，否则字贴着上沿、下面空一大截 */
+.world-vscode-window.is-phone .world-srw-view .world-srw-row.is-control { display: flex; align-items: center; }
+.world-vscode-window.is-phone .world-srw-view .world-srw-row.is-script { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .34em; }
+.world-vscode-window.is-phone .world-srw-view .world-srw-row.is-script .world-srw-name { order: -1; flex: 1 0 100%; }
+/* 三种列表的名字统一一档字号：控制列表原来还是 12px，和事件/函数列表放一起像没对齐 */
+.world-vscode-window.is-phone .world-srw-view .world-srw-name { font-size: 14px; }
+.world-vscode-window.is-phone .world-srw-view .world-srw-row.is-script .world-srw-line { margin-left: auto; }
+.world-vscode-window.is-phone .world-srw-view > div:has(> .world-srw-row) { gap: 4px; padding: 8px 8px 10px; }
+.world-vscode-window.is-phone .world-srw-group > summary { padding: 6px 8px; }
+.world-vscode-window.is-phone .world-srw-view nav button { padding: 4px 8px; }
+/* 设计组标签在手机上仍比文件标签矮：键盘弹起后每一行高度都要省着用 */
+.world-vscode-window.is-phone .world-srw-panes { --vscode-tabs-h: 32px; }
+.world-vscode-window.is-phone .world-srw-panes > .world-vscode-pane > .world-vscode-tabs { height: 32px; }
+/* 关闭键是绝对定位的 20px，右边要留够 24px 才不会压住末字；
+   但只给当前标签留——想关别的先点它一下，那点宽度还给名字。 */
+.world-vscode-window.is-phone .world-srw-panes .world-vscode-tab:not(.active) .world-vscode-tab-close { display: none; }
+/* 八个视图在 340px 里必然放不下（最长的 Non-Visual Object List 要 120px），标签条本来就要横向滚。
+   既然躲不过滚动，就按内容给宽，让「Function List」完整显示，而不是八等分后每个都切成「Functi…」。 */
+.world-vscode-window.is-phone .world-srw-panes .world-vscode-tabs .world-vscode-tab { flex: 0 0 auto; min-width: 0; max-width: none; padding: 0 10px; }
+.world-vscode-window.is-phone .world-srw-panes .world-vscode-tabs .world-vscode-tab.active { padding-right: 24px; }
+.world-vscode-window.is-phone .world-srw-panes .world-vscode-tab-close,
+.world-vscode-window.is-phone .world-srw-panes .world-vscode-tab.is-dirty .world-vscode-tab-close { width: 20px; height: 22px; font-size: 14px; }
+/* 键盘占掉半屏时设计组放不下两栏：只留正在编辑的那一栏并让它占满。
+   没有一栏拿到焦点（比如焦点在侧栏搜索框）时全部保留，不能整块空白。 */
+body.has-keyboard .world-srw-panes.is-split:has(> .world-vscode-pane:focus-within) > .world-vscode-pane:not(:focus-within),
+body.has-keyboard .world-srw-panes.is-split:has(> .world-vscode-pane:focus-within) > .world-vscode-sash { display: none; }
+body.has-keyboard .world-srw-panes.is-split > .world-vscode-pane:focus-within {
+  left: 0 !important; top: 0 !important; width: 100% !important; height: 100% !important;
+}
+/* 键盘上只剩一两百像素正文时，说明文字和工具栏内边距先让位 */
+body.has-keyboard .world-srw-panes > .world-vscode-pane:focus-within .world-srw-declare-hint,
+body.has-keyboard .world-srw-panes > .world-vscode-pane:focus-within .world-srw-note { display: none; }
+body.has-keyboard .world-srw-panes > .world-vscode-pane:focus-within .world-srw-view nav { padding-block: 2px; }
+/* 选中控件的 PB 尺寸就在缩放条右边，省得来回切属性面板 */
+.world-srw-zoom-size { margin-left: 4px; padding: 0 4px; color: #555; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.world-vscode-window.is-phone .world-srw-zoom button { min-width: 32px; height: 28px; }
+.world-srw-window { display: flex; flex-direction: column; position: relative; box-sizing: border-box; min-width: min-content; margin: .3em; border: 2px solid; border-color: #fff #9aa0aa #9aa0aa #fff; background: #eee; }
+/* SRM menu painter: the 1126px reference has a 339px tree and a 787px menu preview. */
+.world-srm-layout { display: grid; grid-template-columns: minmax(0,339fr) minmax(0,787fr); height: 100%; background: white; color: #111; font: 12px Tahoma, "Microsoft YaHei", "Segoe UI", sans-serif; }
+.world-srm-layout section { min-width: 0; }
+/* 菜单树可以滚动；预览区必须 overflow:visible，否则下拉菜单和向右展开的子菜单
+   会被 section 的裁剪框切掉，z-index 无法突破。 */
+.world-srm-tree { overflow: auto; border-right: 4px ridge #ddd; }
+.world-srm-preview { overflow: visible; }
+.world-srm-layout ul { list-style: none; margin: 0; padding: 0; }
+.world-srm-layout button { border: 0; border-radius: 0; padding: 0; color: inherit; font: inherit; white-space: nowrap; }
+/* 标题栏和行一样给固定行盒：中英文回退字体不同，靠行高把基线钉住。 */
+.world-srm-tree header { position: sticky; top: 0; z-index: 1; height: 18px; line-height: 18px; background: #9bb6d2; box-shadow: 0 1px 0 rgba(0,0,0,.22); padding-inline: 4px; font-weight: bold; }
+.world-srm-tree ul { width: max-content; padding-left: 4px; }
+.world-srm-tree li > ul { margin-left: 5px; padding-left: 13px; border-left: 1px dotted #888; }
+.world-srm-tree-row { display: grid; grid-template-columns: 12px auto; align-items: center; gap: 4px; height: 16px; }
+/* 加号/减号不再用字形：12px 的字形在 8px 行盒里天生偏右下 1.25px，
+   改成两根 1px 的方块线，9×9 的框里十字正好落在整数像素上（中心 4.5）。 */
+.world-srm-tree .world-srm-toggle {
+  position: relative; box-sizing: content-box; width: 7px; height: 7px; font-size: 0;
+  border: 1px solid #888; align-self: start; margin-top: 4px;
+  background:
+    linear-gradient(currentColor, currentColor) center / 5px 1px no-repeat,
+    linear-gradient(currentColor, currentColor) center / 1px 5px no-repeat;
+}
+/* 视觉保持 7px 十字不变，用透明伪元素把点击区扩到约 21×17px（受 16px 行高限制，
+   纵向不跨到相邻行），避免鼠标/触摸误点到旁边的菜单名。 */
+.world-srm-tree .world-srm-toggle::before { content: ''; position: absolute; inset: -4px -6px; }
+.world-srm-tree .world-srm-toggle[aria-expanded="true"] {
+  background: linear-gradient(currentColor, currentColor) center / 5px 1px no-repeat;
+}
+.world-srm-tree .world-srm-label { grid-column: 2; justify-self: start; height: 16px; line-height: 16px; padding: 0 2px; }
+.world-srm-preview .world-srm-bar { display: flex; width: max-content; min-width: 100%; background: #efefef; border-block: 1px outset #ddd; }
+.world-srm-bar li { position: relative; }
+/* 菜单栏与下拉共用一个 20px 行盒：中文项以前比英文高 2px，蓝底会凸出来。 */
+.world-srm-preview .world-srm-entry { display: flex; align-items: center; justify-content: space-between; gap: .5em; width: 100%; height: 20px; line-height: 20px; padding: 0 5px; }
+.world-srm-preview .world-srm-popup { position: absolute; z-index: 1; left: 0; top: calc(100% + 1px); width: max-content; min-width: 100%; padding: 2px; border: 2px outset #ddd; background: #efefef; }
+.world-srm-popup .world-srm-popup { left: 100%; top: 0; }
+.world-srm-popup .world-srm-entry { padding: 0 12px; }
+.world-srm-entry hr { width: 100%; border: 0; border-top: 1px solid #999; }
+/* 行高亮跟着文字块走，切换按钮的方框不跟着染色；选中/展开的蓝底优先于 hover */
+.world-srm-tree .world-srm-label:not([aria-pressed=true]):hover,
+.world-srm-preview .world-srm-entry:not([aria-pressed=true]):not(.is-open):hover { background: rgba(0,120,215,.10); }
+.world-srm-layout button[aria-pressed=true], .world-srm-layout .world-srm-entry.is-open { background: #0078d7; color: white; box-shadow: none; }
+/* 深色主题：菜单树是导航（chrome），跟随主题；右侧预览仍是 PB 菜单的真实配色（纸面）。 */
+body[data-world-theme="dark"] .world-srm-layout { background: var(--dsw-alias-bg-layer-2, #252526); color: var(--dsw-alias-label-primary, #ddd); }
+body[data-world-theme="dark"] .world-srm-preview { background: #fff; color: #111; }
+body[data-world-theme="dark"] .world-srm-tree header { background: color-mix(in srgb, currentColor 20%, transparent); box-shadow: 0 1px 0 rgba(0,0,0,.45); }
+body[data-world-theme="dark"] .world-srm-tree li > ul { border-left-color: color-mix(in srgb, currentColor 38%, transparent); }
+body[data-world-theme="dark"] .world-srm-tree .world-srm-toggle { border-color: color-mix(in srgb, currentColor 50%, transparent); }
+body[data-world-theme="dark"] .world-srm-tree { border-color: #3c3c3c; }
+/* 手机上 16px 的树行拇指点不准：抬到 30px，加号随行居中，点击区仍用透明伪元素撑。 */
+.world-vscode-window.is-phone .world-srm-tree-row { height: 30px; }
+.world-vscode-window.is-phone .world-srm-tree .world-srm-label { height: 30px; line-height: 30px; }
+.world-vscode-window.is-phone .world-srm-tree .world-srm-toggle { margin-top: 11px; }
+/* 窄屏打开 .srm 时横向两栏会被挤扁，改为上下两栏。 */
+@media (max-width: 640px) {
+  .world-srm-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 339fr) minmax(0, 787fr); }
+  .world-srm-tree { border-right: 0; border-bottom: 4px ridge #ddd; }
+}
+.world-srw-caption { text-align: center; flex: none; }
+.world-srw-client { flex: 1; position: relative; isolation: isolate; min-height: 0; background: radial-gradient(circle at 1px 1px, #888 .75px, transparent .8px) 0 0 / 8px 8px; }
+.world-srw-control { position: absolute; z-index: 1; box-sizing: border-box; cursor: default; color: #111; background: #efefef; overflow: hidden; white-space: pre-wrap; border: 1px dashed #888; }
+/* A PB groupbox is a background sibling, not the parent of the fields it frames.
+   It is a solid frame with its caption sitting on the top edge (PB paints the caption
+   over the border), while the dotted canvas still shows through the empty area. */
+.world-srw-control[data-type=groupbox] { z-index: 0; border: 1px solid #9a9a9a; background: transparent; overflow: visible; }
+.world-srw-control[data-type=groupbox] > span {
+  position: absolute; top: -7px; left: 6px; max-width: calc(100% - 24px);
+  padding: 0 4px; background: #eee; color: #333;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* `outset`/`inset` 的斜面是从边框色自己推明暗的：底色 #eee 和画布 #efefef 一样，
+   亮面直接消失，只剩底/右一道灰边，按钮看上去像只有半条边框。这里把两个斜面显式写出来。 */
+.world-srw-control[data-type=commandbutton], .world-srw-control[data-type=picturebutton] { display: grid; place-items: center; border: 2px solid; border-color: #fff #9aa0aa #9aa0aa #fff; }
+.world-srw-control[data-type=singlelineedit], .world-srw-control[data-type=multilineedit], .world-srw-control[data-type=datawindow], .world-srw-control[data-type=listbox], .world-srw-control[data-type=dropdownlistbox] { border: 2px solid; border-color: #9aa0aa #fff #fff #9aa0aa; background: white; }
+.world-srw-control[data-type=statictext], .world-srw-control[data-type=checkbox], .world-srw-control[data-type=radiobutton] { border: 0; }
+.world-srw-control.is-muted { color: #666; }
+.world-srw-control[aria-pressed=true] { outline: 1px dashed #007acc; outline-offset: -1px; }
+/* 多选集合里的其它控件：主选中往里缩、这些往外让，两个层级不糊在一起 */
+.world-srw-control.is-picked { outline: 1px dashed rgba(0, 122, 204, .55); outline-offset: 1px; }
+/* 分组框自己就是实线框，选中框往里缩会和边框糊成一条，改成往外让 1px */
+.world-srw-control[data-type=groupbox][aria-pressed=true] { outline-offset: 1px; }
+
+.world-srw-control[data-srw-inherited], .world-srw-native-face { pointer-events: none; }
+.world-srw-native-face { inset: 0; }
+.world-srd-preview, .world-srd-preview-sheet { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.world-srd-preview-sheet { background: white; }
+.world-srd-preview-band { position: absolute; left: 0; right: 0; overflow: hidden; }
+/* SRD band geometry is relative to the sheet, not to a row of band headers. */
+.world-srd-sheet { isolation: isolate; background: #fff; }
+.world-srd-band { flex: none; overflow: hidden; background: none; box-shadow: inset 0 -1px #d0d0d0; }
+.world-srd-band[data-selected=true] { outline: 1px dashed #007acc; outline-offset: -1px; }
+.world-srd-band-label { position: absolute; top: 1px; left: 2px; z-index: 2; font-size: 10px; color: #666; background: rgba(255,255,255,.6); pointer-events: none; }
+.world-srd-foreground { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
+.world-srd-foreground .world-srd-object { pointer-events: auto; }
+.world-srw-view .world-srd-object { padding: 0; border-radius: 0; overflow-wrap: anywhere; }
+.world-srd-object:is([data-type=text],[data-type=column],[data-type=compute]):not([aria-pressed=true]) { outline: 1px dashed rgba(59,130,246,.35); outline-offset: -1px; }
+
+.world-srw-code-input { box-sizing: border-box; width: 100%; height: 60%; overflow: hidden; resize: vertical; font: 1em Consolas, monospace; }
+/* 单行声明（外部函数、SRU 内联实例变量）不要占 60% 高度：一行一条，列表才排得下 */
+.world-srw-code-input[data-inline="true"] { height: auto; min-height: 26px; margin-block: 2px; }
+.world-srw-code-input .cm-editor { height: 100%; color: inherit; }
+.world-srw-code-input .cm-scroller { overflow: auto; font-family: inherit; }
+.world-srw-code-input .cm-content { caret-color: currentColor; }
+/* A deep search hit scrolls code horizontally underneath CodeMirror's sticky gutter.
+   Paint the same surface as the editor, without moving the numbers or folding controls. */
+.world-srw-view.is-script .world-srw-code-input .cm-gutters { background-color: #1e1e1e; }
+body[data-world-theme="light"] .world-srw-view.is-script .world-srw-code-input .cm-gutters { background-color: var(--dsw-alias-bg-base, #fff); }
+/* CodeMirror 6.38 measures its temporary absolute .cm-line at the end of the document.
+   At large coordinates Chromium loses fractional pixels, multiplying the error across all virtual lines.
+   Measure at the viewport origin while keeping the probe's font and layout intact. */
+.world-srw-code-input .cm-content > .cm-line[style*="position: absolute"] {
+  position: fixed !important;
+  inset: 0 auto auto 0;
+  visibility: hidden;
+}
+.world-srw-code-input .cm-panels-top:has(> .world-script-find) {
+  position: absolute;
+  inset: 6px 6px auto auto;
+  width: min(420px, calc(100% - 12px));
+  max-height: calc(100% - 12px);
+  overflow: auto;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.world-srw-code-input .world-script-find { font: var(--world-vscode-ui-font); }
+/* Above isolated panes and their sash. CodeMirror owns positioning and cleanup. */
+.world-srw-panes > div:has(> .world-srw-suggestions, .world-srw-definition) { z-index: 5; }
+.world-srw-panes .cm-tooltip.world-srw-suggestions { max-width: 100%; box-sizing: border-box; }
+.world-srw-panes .world-srw-definition { margin: 0; font-family: monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.world-srw-panes .world-srw-suggestions > ul { background-color: inherit; }
+/* Mouse I-beam, not the blinking insertion caret. Same hotspot in both themes. */
+.world-srw-view.is-script .cm-content { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M12 8h8m-4 0v16m-4 0h8' fill='none' stroke='white' stroke-width='2'/%3E%3C/svg%3E") 16 16, text; }
+body[data-world-theme="light"] .world-srw-view.is-script .cm-content { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M12 8h8m-4 0v16m-4 0h8' fill='none' stroke='black' stroke-width='2'/%3E%3C/svg%3E") 16 16, text; }
+
+
+/* Keep the toolbar and any source hint above a code scroller that fills the remaining pane. */
+.world-srw-view:is(.is-script, [data-srw-declare$="External"], .is-variables:has(> .world-srw-code-input)) { display: flex; flex-direction: column; }
+.world-srw-view:is(.is-script, .is-variables) > :is(nav, .world-srw-declare-hint) { flex: none; }
+.world-srw-view:is(.is-script, .is-variables) > .world-srw-code-input { flex: 1; min-height: 0; height: auto; resize: none; }
+
+.world-vscode-pb-panel, .world-vscode-pb-panel form, .world-vscode-pb-panel label { display: flex; flex-direction: column; gap: .5em; }
+.world-vscode-pb-panel { padding: .8em; overflow: auto; overflow-wrap: anywhere; }
+.world-vscode-pb-panel form { margin-block: .6em; }
+.world-vscode-pb-panel summary, .world-vscode-pb-panel button:not(:disabled) { cursor: pointer; }
+.world-vscode-pb-panel input, .world-vscode-pb-panel select { min-width: 0; font: inherit; }
+.world-vscode-pb-panel [role="alert"], .world-vscode-pb-panel [role="status"] { white-space: pre-wrap; }
+
+/* 属性来源：可编辑面板只画行尾圆点（本地=暗色，继承=强调色），全文在 title 里；
+   「系统属性声明」那种把说明当正文的列表加 .is-text，仍铺文字。 */
+.world-srw-property-origin { grid-column: 3; align-self: stretch; display: grid; place-items: center; color: inherit; }
+.world-srw-property-origin::after { content: ''; width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .3; }
+.world-srw-property-origin.is-inherited::after { background: var(--world-accent, #007acc); opacity: .9; }
+.world-srw-property-origin.is-text { grid-column: 2 / -1; display: block; }
+.world-srw-property-origin.is-text::after { display: none; }
+/* 圆点只是标记，文字留给读屏（也让「来源」断言仍能读到）。 */
+.world-srw-sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Headers, rows, icons and button states come from the same rules as Plugin Locations. */
+.world-pkg-title { flex: 1; text-align: left; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; letter-spacing: inherit; cursor: pointer; }
+.world-pkg-title:focus-visible { outline: 1px solid var(--world-accent); }
+.world-pkg-list { max-height: min(28vh, 17em); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.world-pkg-form, .world-pkg-detail { padding: 2px 10px 4px; overflow-wrap: anywhere; }
+/* 展开后的依赖/共享/草稿内容挂在那一行下面：缩进到行名（图标 22px + 行左内边 10px）之后 */
+.world-pkg-detail { padding-left: 32px; }
+.world-pkg-line, .world-pkg-pages { display: flex; align-items: center; gap: 5px; }
+.world-pkg-line { justify-content: space-between; }
+.world-pkg-line input { width: 0; font-family: inherit; }
+.world-pkg-line button { flex: none; }
+.world-pkg-detail, .world-pkg-form small, .world-pkg-pages { color: var(--world-muted); font-size: 11px; }
+.world-pkg-pages { justify-content: flex-end; padding-inline: 10px; }
+.world-pkg-result, .world-pkg-result pre { white-space: pre-wrap; }
+.world-pkg-result pre { max-height: 10em; overflow: auto; }
+
+.world-pkg-draft-actions { display: flex; flex-wrap: wrap; gap: .35em; margin-block: .3em; }
+/* 选中态不能只靠焦点：表单刚展开、或点完别处之后，还得看得出当前是「安装已有包」还是「新建空 PBL」，
+   模板下拉里也得看得出选的是哪一个。字色不动（强调色在浅色里只有 4.3:1），靠边框/底色/字重区分。 */
+.world-pkg-draft-actions button[aria-pressed=true] { border-color: var(--world-accent, #007acc); }
+.world-pkg-template-list .world-vscode-root-entry[aria-pressed=true] { font-weight: 600; background: color-mix(in srgb, var(--world-accent, #007acc) 12%, transparent); }
+.world-pkg-draft summary { cursor: pointer; }
+.world-pkg-template-list { max-height: 8em; overflow-y: auto; }

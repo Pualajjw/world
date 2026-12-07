@@ -13,8 +13,9 @@ export async function checkStartSearch(browser, bundleText) {
   try {
     let installedVersion = null, installs = 0
     await page.exposeBinding('__worldPbnpmCall', (_, op, payload) => {
-      if (op === 'install') { assert.deepEqual(payload, { token: 'checked', confirmed: true }); installs++; installedVersion = '0.8.4' }
-      return { ok: true, value: { version: '0.8.4', installedVersion, source: '开发 pbpkg · 本地', token: 'checked' } }
+      if (op === 'install') { assert.deepEqual(payload, { token: 'checked', confirmed: true }); installs++; installedVersion = '0.8.5' }
+      return { ok: true, value: { packages: [{ id: 'pbnpm', version: '0.8.5', installedVersion, source: '开发 pbpkg · 本地' },
+        { id: 'world-vscode-pb', version: '0.1.3', installedVersion: installedVersion && '0.1.3', source: '开发 pbpkg · 本地' }], token: 'checked' } }
     })
     await page.exposeBinding('__worldDesktopCall', () => ({ ok: true }))
     await page.exposeBinding('__worldBrainCall', () => ({ sessionId: 'session-1', setupRequired: false }))
@@ -114,14 +115,16 @@ export async function checkStartSearch(browser, bundleText) {
 
     await openMenu()
     const card = menu.locator('[data-world-plugin-card="pbnpm"]')
-    await card.getByText('pbnpm v0.8.4', { exact: true }).waitFor()
+    await card.getByText('pbnpm + world-vscode-pb', { exact: true }).waitFor()
     await card.click()
     const guide = page.getByRole('alertdialog')
-    await guide.getByText(/开发 pbpkg · 本地安装 pbnpm v0.8.4/).waitFor()
+    await guide.getByText(/安装 pbnpm v0.8.5.*安装 world-vscode-pb v0.1.3/).waitFor()
     await guide.getByRole('button', { name: '取消' }).click()
     assert.equal(installs, 0)
     await openMenu()
     await search.fill('PBNPM')
+    assert.deepEqual(await results(), ['install:pbnpm'])
+    await search.fill('world-vscode-pb')
     assert.deepEqual(await results(), ['install:pbnpm'])
     await search.press('Enter')
     await guide.getByRole('button', { name: '确认安装' }).click()

@@ -79,6 +79,33 @@ test('source editor preserves UTF-8 BOM/newlines and enforces session write poli
   await assert.rejects(editor.call('open', { sessionId: 'session', path: foreign }), { code: 'FS_SANDBOX_DENIED' })
 })
 
+test('LF fast path keeps bytes on edit; a CR anywhere still selects the original newline handling', async t => {
+  const workspace = await mkdtemp('E:/newworkspace/pbhelp/.dsh/tmp/world-eol-')
+  const context = new Context()
+  await context.plugin(LocalFs, { cwd: workspace })
+  const editor = createVscodeSourceEditor({ fs: context.fs, sessions: { get: () => ({ header: { cwd: workspace } }) },
+    sandboxPolicy: { resolve: () => ({ mode: 'workspace-write', workspaceRoot: workspace }) } }, { FsError, writableRoots })
+  t.after(async () => { await editor.dispose(); await context.fiber.dispose(); await rm(workspace, { recursive:true, force:true }) })
+  const path = join(workspace,'test.srw'), params = { sessionId:'session', path }
+  const lf = '中文\n\n'.repeat(4096)
+  for (const [raw, eol] of [ ['', 'LF'], ['\uFEFF', 'LF'], ['第一行', 'LF'], ['\uFEFF'+lf,'LF'],
+    ['a\rb\r','CR'], ['a\r\nb\r\n','CRLF'], [lf+'last\r','LF'], ['a\r\nb\nc','CRLF'], ['a\nb\r\nc','LF'] ]) {
+    await writeFile(path,raw)
+    const doc = await editor.call('open',params), bom = raw.startsWith('\uFEFF')
+    assert.equal(doc.eol,eol); assert.equal(doc.bom,bom)
+    assert.equal(doc.source,raw.slice(bom ? 1 : 0).replace(/\r\n?/g,'\n'))
+    // Keep the bytes outside the edit, including mixed line endings at EOF.
+    await editor.call('save',{...params, version:doc.version, source:'新增'+doc.source})
+    assert.deepEqual(await readFile(path),Buffer.from((bom ? '\uFEFF' : '')+'新增'+raw.slice(bom ? 1 : 0)))
+  }
+  const gbk = Buffer.from('d6d0cec40a0a','hex')
+  await writeFile(path,gbk)
+  const doc = await editor.call('open',params)
+  assert.deepEqual([doc.encoding,doc.readOnly,doc.eol,doc.source],['GBK',true,'LF','中文\n\n'])
+  await assert.rejects(editor.call('save',{...params,version:doc.version,source:'unsafe'}),{code:'FS_ENCODING_READ_ONLY'})
+  assert.deepEqual(await readFile(path),gbk)
+})
+
 test('GBK files open losslessly for viewing and cannot be overwritten as UTF-8', async t => {
   const workspace = await mkdtemp('E:/newworkspace/pbhelp/.dsh/tmp/world-gbk-')
   const context = new Context()
@@ -169,14 +196,15 @@ test('reveal selects files and folders only inside the open folder', async t => 
   await context.plugin(LocalFs, { cwd: workspace })
   const session = { header: { cwd: workspace } }
   const revealed = []
-  const reveal = async target => { revealed.push(target) }
+  const nativeAction = async (_op, target) => { revealed.push(target); return 'confirmed' }
+  const localTickets = {prepare: redeem => ({redeem})}
   const makeEditor = options => createVscodeSourceEditor({
     fs: context.fs,
     sessions: { get: id => id === 'session' ? session : undefined },
     get: () => undefined,
     sandboxPolicy: { resolve: () => ({ mode: 'workspace-write', workspaceRoot: workspace }) },
   }, { FsError, writableRoots, ...options })
-  const editor = makeEditor({ reveal })
+  const editor = makeEditor({ nativeAction, localTickets })
   t.after(async () => {
     await editor.dispose()
     await context.fiber.dispose()
@@ -185,21 +213,23 @@ test('reveal selects files and folders only inside the open folder', async t => 
   })
 
   await mkdir(join(workspace, 'src'), { recursive: true })
-  await writeFile(join(workspace, 'src', 'app.js'), '')
+  await writeFile(join(workspace, 'src', 'app.js'), Buffer.from([0,255,17]))
+  const download=await editor.call('download-file',{sessionId:'session',path:join(workspace,'src','app.js')})
+  assert.equal(download.name,'app.js'); assert.deepEqual(Buffer.from(download.data,'base64'),Buffer.from([0,255,17]))
   await writeFile(join(outside, 'note.js'), '')
   const stable = path => path.replace(/\\/gu, '/')
 
-  const file = await editor.call('reveal', { sessionId: 'session', path: join(workspace, 'src', 'app.js') })
-  assert.equal(stable(file.path), stable(join(workspace, 'src', 'app.js')))
-  const folder = await editor.call('reveal', { sessionId: 'session', path: join(workspace, 'src') })
-  assert.equal(stable(folder.path), stable(join(workspace, 'src')))
+  const file = await editor.call('prepare-file-action', { action:'reveal', sessionId: 'session', path: join(workspace, 'src', 'app.js') })
+  assert.deepEqual(revealed, []); await file.redeem(new AbortController().signal)
+  const folder = await editor.call('prepare-file-action', { action:'reveal', sessionId: 'session', path: join(workspace, 'src') })
+  await folder.redeem(new AbortController().signal)
   assert.deepEqual(revealed.map(stable), [stable(join(workspace, 'src', 'app.js')), stable(join(workspace, 'src'))])
 
-  await assert.rejects(editor.call('reveal', { sessionId: 'session', path: join(outside, 'note.js') }), { code: 'FS_SANDBOX_DENIED' })
-  await assert.rejects(editor.call('reveal', { sessionId: 'session', path: join(workspace, 'missing.js') }), { code: 'FS_NOT_FOUND' })
+  await assert.rejects(editor.call('prepare-file-action', { action:'reveal', sessionId: 'session', path: join(outside, 'note.js') }), { code: 'FS_SANDBOX_DENIED' })
+  await assert.rejects(editor.call('prepare-file-action', { action:'reveal', sessionId: 'session', path: join(workspace, 'missing.js') }), { code: 'FS_NOT_FOUND' })
   const unavailable = makeEditor({})
   t.after(() => unavailable.dispose())
-  await assert.rejects(unavailable.call('reveal', { sessionId: 'session', path: join(workspace, 'src') }), { code: 'WORLD_REVEAL_UNAVAILABLE' })
+  await assert.rejects(unavailable.call('prepare-file-action', { action:'reveal', sessionId: 'session', path: join(workspace, 'src') }), { code: 'WORLD_REVEAL_UNAVAILABLE' })
 })
 
 after(() => hooks.deregister())
@@ -223,6 +253,10 @@ test('directory listing needs only the cold session header and propagates list e
 // Opt-in: PB9/ORCA writes ONLY to a disposable project, never to an installed library.
 test('the World save route recompiles a pbnpm virtual UTF-8 SRW; a rejected script leaves the PBL unchanged', { skip: process.env.WORLD_SRW_ORCA !== '1' }, async t => {
   const { installOverlay } = await import('../../pbnpm/overlay.js')
+  const { createProjectStore } = await import('../../pbnpm/projects.js')
+  const { createProjectRoots } = await import('../world-vscode-pb/project-roots.js')
+  const { promisify } = await import('node:util'), { execFile } = await import('node:child_process')
+  const git = promisify(execFile)
   const { createNativeProject } = await import('../../pbnpm/tests/native-fixture.js')
   const { fileURLToPath } = await import('node:url')
   const directory = await mkdtemp(fileURLToPath(new URL('../../../tmp/world-srw-orca-', import.meta.url)))
@@ -231,19 +265,54 @@ test('the World save route recompiles a pbnpm virtual UTF-8 SRW; a rejected scri
     pbnpmPath:fileURLToPath(new URL('../../pbnpm/bin/pbnpm.exe',import.meta.url)), pbRuntimeRoot:fileURLToPath(new URL('../../pbnpm/runtime/',import.meta.url)),
     maxSourceBytes:16*1024*1024, maxEntries:100000, maxIndexNodes:16384, compileWorkDir:directory, compileTimeoutMs:120000, diagnosticBytes:65536 }
   await createNativeProject(config,directory)
+  const home = join(directory, 'registry'), previous = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  t.after(() => { if (previous == null) delete process.env.DSH_HOME; else process.env.DSH_HOME = previous })
+  config.projects = await createProjectStore({ ...config, projectsFile: join(home, 'pbnpm/projects.json') }, await load('packages/util/atomic-write/lib/index.js'))
+  const mount = await config.projects.open(config.pbtPath, async () => ({ libraries: [join(directory,'demo.pbl')] }))
+  const src = join(directory, 'src'); await mkdir(src); await git('git', ['init', '-q'], {cwd:src,windowsHide:true})
   const ctx = new Context(); await ctx.plugin(LocalFs,{cwd:directory})
+  const projects = createProjectRoots(ctx, { FsError, writableRoots })
+  assert.equal((await projects.call('scan', { root: mount.root })).currentProject.sourceGitRoot, src)
   const policy={mode:'workspace-write',workspaceRoot:directory}, dispose=installOverlay(ctx.fs,config,()=>policy)
-  const editor=createVscodeSourceEditor({fs:ctx.fs,sessions:{get:()=>({header:{cwd:directory}})},sandboxPolicy:{resolve:()=>policy}},{FsError,writableRoots})
+  const editor=createVscodeSourceEditor({fs:ctx.fs,get:id=>id==='worldVscodeProjects' ? projects : undefined,sessions:{get:id=>({header:{cwd:id==='desktop' ? src : directory}})},sandboxPolicy:{resolve:({session})=>({...policy,workspaceRoot:session.header.cwd})}},{FsError,writableRoots})
   try {
-    const path=join(directory,'demo.pbl','w_roundtrip.srw'), params={sessionId:'local-test',root:directory,path}
+    const path=join(mount.root,'demo.pbl','w_roundtrip.srw'), params={sessionId:'local-test',root:mount.root,path}
     const text='$PBExportHeader$w_roundtrip.srw\nforward\nglobal type w_roundtrip from window\nend type\nend forward\nglobal type w_roundtrip from window\nend type\nglobal w_roundtrip w_roundtrip\n\nevent open;MessageBox("World", "之前")\nend event\n'
-    await ctx.fs.writeText(await ctx.fs.resolve(path),text,{kind:'createIfAbsent'},undefined,policy)
-    const opened=await editor.call('open',params); assert.equal(opened.encoding,'UTF-8'); assert.equal(opened.readOnly,false); assert.match(opened.source,/之前/)
-    const saved=await editor.call('save',{...params,version:opened.version,source:opened.source.replace('之前','改后')})
+    const target = await ctx.fs.resolve(path), mirror = join(src,'demo.pbl','w_roundtrip.srw')
+    const readMirror = async () => new TextDecoder('gbk',{fatal:true}).decode(await readFile(mirror)).replace(/\r\n/g,'\n')
+    const created = await ctx.fs.writeText(target,text,{kind:'createIfAbsent'},undefined,policy)
+    assert.equal(created.operation, 'create')
+    assert.equal(await readMirror(), created.after, 'the first write creates a GBK export from actual compiler output')
+    const stale = await editor.call('open',params)
+    const edited = await ctx.fs.editText(target,{oldString:'之前',newString:'代理修改'},{kind:'replaceIfVersion',version:created.version},undefined,policy)
+    assert.equal(await readMirror(), edited.after, 'agent edit publishes actual compiler output to an untracked src file')
+    await assert.rejects(editor.call('save',{...params,version:stale.version,source:stale.source}), {code:'FS_STALE_VERSION'})
+    const original = await ctx.fs.resolve(join(directory,'demo.pbl','w_roundtrip.srw'))
+    const rewritten = await ctx.fs.writeText(original,edited.after.replace('代理修改','代理再改'),{kind:'replaceIfVersion',version:edited.version},undefined,policy)
+    assert.equal(await readMirror(), rewritten.after, 'registered physical PBL path also uses the owning project')
+    const opened=await editor.call('open',params); assert.equal(opened.encoding,'UTF-8'); assert.equal(opened.readOnly,false); assert.match(opened.source,/代理再改/)
+    const change = {...params,pbProjectSave:true,version:opened.version,source:opened.source.replace('代理再改','改后')}
+    await assert.rejects(editor.call('save',{...change,sessionId:'desktop'}), {code:'WORLD_PB_SAVE_OUTSIDE_WORKSPACE'})
+    assert.equal((await editor.call('open',params)).version,opened.version)
+    const saved=await editor.call('save',change)
     assert.match((await editor.call('open',params)).source,/改后/)
+    const gbk=await readFile(mirror)
+    assert.equal(new TextDecoder('gbk',{fatal:true}).decode(gbk).replace(/\r\n/g,'\n'), saved.source)
+    assert.ok(gbk.includes(Buffer.from([0xb8,0xc4,0xba,0xf3])), '改后 is stored as CP936 bytes')
+    assert.match((await git('git',['status','--porcelain','-uall'],{cwd:src,windowsHide:true})).stdout,/demo\.pbl\/w_roundtrip\.srw/)
     const bytes=await readFile(join(directory,'demo.pbl'))
     await assert.rejects(editor.call('save',{...params,version:saved.version,source:saved.source.replace('end event','invalid powerscript !!!\nend event')}))
     assert.deepEqual(await readFile(join(directory,'demo.pbl')),bytes)
+    assert.deepEqual(await readFile(mirror),gbk)
+    const edit = {oldString:'改后',newString:'第三次修改'}, expected = {kind:'replaceIfVersion',version:saved.version}
+    await assert.rejects(ctx.fs.editText(target,edit,expected,undefined,{mode:'workspace-write',workspaceRoot:mount.root}), /可写目录/)
+    await writeFile(mirror, 'independent src edit\r\n')
+    await assert.rejects(ctx.fs.editText(target,edit,expected,undefined,policy), /不一致/)
+    assert.deepEqual(await readFile(join(directory,'demo.pbl')),bytes)
+    assert.equal(await readFile(mirror,'utf8'),'independent src edit\r\n')
+    await rm(mirror); await ctx.fs.editText(target,edit,expected,undefined,policy)
+    await assert.rejects(readFile(mirror), {code:'ENOENT'}, 'editing an existing PBL object does not regenerate a deleted export')
   } finally { await editor.dispose(); await dispose(); await ctx.fiber.dispose() }
 })
 

@@ -8,7 +8,7 @@
 还有一位有自己的时间、记忆和日记的助手，和你共用这张桌子。</p>
 
 <p>
-  <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.3.66-2f81f7?style=flat-square" alt="version" /></a>
+  <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.5.1-2f81f7?style=flat-square" alt="version" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-3fb950?style=flat-square" alt="license" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-8b949e?style=flat-square" alt="platform" />
   <img src="https://img.shields.io/badge/DeepSeek%20Harness-plugin-a371f7?style=flat-square" alt="DeepSeek Harness plugin" />
@@ -56,13 +56,14 @@ world 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（
 | --- | --- | --- |
 | 桌面与窗口 | 拖动、八边缩放、顶边最大化、左右半屏、吸附预览、叠放与钉住、沉浸启动 | [docs/desktop.md](docs/desktop.md) |
 | 开始菜单 | 搜索应用 / 文件 / 插件，安装内置应用，直达宿主的设置与插件页 | [docs/desktop.md](docs/desktop.md#开始菜单搜索) |
-| 内置 VSCode | 编辑、预览 / 固定标签、语法高亮、项目搜索、Git、SRW/SRU/SRD/SRM 设计器、ZIP 工作区 | [docs/vscode.md](docs/vscode.md) |
+| 内置 VSCode | 编辑、预览 / 固定标签、语法高亮、项目搜索、Git（[点击行号旁的标记查看局部差异](docs/vscode.md#查看一处更改)）、SRW/SRU/SRD/SRM 设计器、ZIP 工作区 | [docs/vscode.md](docs/vscode.md) |
 | 终端与 SSH | 一条命令一个子进程、ANSI、Tab 补全、历史搜索、远程会话与主机密钥确认 | [docs/terminal.md](docs/terminal.md) |
 | 浏览器 | 复用主进程 webview 租约，多标签、地址栏白名单、起始页搜索 | [docs/browser.md](docs/browser.md) |
 | 局域网聊天 | UDP 自动发现、私聊群聊、跨网段种子、模型好友 @ 派活 | [docs/lan-chat.md](docs/lan-chat.md) |
 | 助手与生活 | 一个闹钟、四种唤醒、按天原文记忆、自己写的自述、日记与待办 | [docs/life.md](docs/life.md) |
 | 手机访问 | 二维码配对、长期有效、手机桌面与触控尺寸 | [docs/mobile.md](docs/mobile.md) |
 | 进程与网络 | 进程管理器、端口占用、存储清理、启动项、EasyTier 上网、调试日志、检查更新 | [docs/ops.md](docs/ops.md) |
+| 安装 DSH 插件 | 浏览器本地 `.tgz` 拖到桌面壁纸，核对包名和版本后安装，不需要打开会话 | [docs/desktop.md](docs/desktop.md#从浏览器拖入-dsh-插件包tgz) |
 | 外部应用 | `.worldapp` 拖放安装，只含数据、不执行包内代码 | [docs/desktop.md](docs/desktop.md#外部应用包worldapp) |
 
 ## 安装
@@ -131,7 +132,7 @@ set "HTTP_PROXY=%HTTPS_PROXY%"
 用本机构建出来的 `dist/world-<版本>-universal.tgz`：
 
 ```bat
-dsh plugin --profile desktop add file:E:\path\to\world-0.3.66-universal.tgz
+dsh plugin --profile desktop add file:E:\path\to\world-0.5.1-universal.tgz
 ```
 
 ### 通过 pbpkg 源安装
@@ -149,7 +150,7 @@ dsh plugin --profile desktop add file:E:\path\to\world-0.3.66-universal.tgz
 1. **打开桌面**：双击桌面上的 DeepSeek Harness 图标，DSH 原界面进入一扇虚拟窗口；再双击图标或点任务栏可以还原。
 2. **摆窗口**：拖标题栏移动；甩到顶边最大化，甩到左 / 右边缘占半屏；点任务栏上已在前台的按钮会收回窗口。
 3. **开始菜单**：搜索框直接打字，能搜应用、文件和插件；「设置」「插件」会打开对应的 DSH 原生面板。在下方「插件」分组点 **pbnpm**（也可搜索），未安装时显示可安装版本，已安装时显示本机版本并提供「重装」。已禁用的插件会标为「已禁用」，重装后仍保持禁用。优先用本地 pbpkg 开发源，没有可用包时直连 Gitee；确认框显示实际来源和目标版本。
-4. **装应用**：VSCode、浏览器和终端默认已安装，可以卸载；局域网聊天按需安装。装好后桌面出现图标，VSCode 还能同时开多个窗口。
+4. **装应用**：VSCode、浏览器和终端默认已安装，可以卸载；局域网聊天按需安装。装好后桌面出现图标，VSCode 还能同时开多个窗口。PowerBuilder 支持位于 [world-vscode-pb](./world-vscode-pb/README.md)，独立安装。在同一个 DSH 配置中启用 world-vscode-pb 并重启，原 VSCode 窗口即可使用设计器、工程运行和 PBTest。
 5. **桌面本身**：右键壁纸可以「个性化 / 刷新」，右下角 `3D` 切换景深；图标可以拖动、合并成收纳盒；把 Windows 文件拖进桌面只记录路径，不复制文件。
 6. **手机连接**：开始菜单 →「手机连接」→ 选网卡 → 手机扫码。手机和电脑共用同一个 DSH 后台，窗口布局与未保存草稿各自独立。
 7. **交给她**：点任务栏右侧「交给助手」，允许固定助手使用已绑定的应用工具；点「换你来」可收回授权，但不会停止已经启动的命令。详见 [docs/life.md](docs/life.md)。

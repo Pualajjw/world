@@ -4,6 +4,12 @@ const textOf = message => (Array.isArray(message?.content) ? message.content : [
   .filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n')
 const assistantId = data => `assistant:${data.turn}:${data.step}`
 
+// Only a host-tagged secretary report may resume an earlier taskbar ticket.
+export function secretaryReportTicket(source) {
+  const id = source?.taskbarRequestId
+  return source?.kind === 'world-secretary-report' && typeof id === 'string' && id.startsWith('world-taskbar-') ? id : undefined
+}
+
 /** A bounded public projection; reasoning, context prompts and tool payloads never enter it. */
 export function createSessionTranscript() {
   let messages = [], tools = [], attempt = null
@@ -20,6 +26,13 @@ export function createSessionTranscript() {
     event(event) {
       const data = event.data || {}, time = Number(event.time) || Date.now()
       if (event.type === 'user/message') {
+        const reportTicket = secretaryReportTicket(data.source)
+        if (reportTicket) {
+          const text = textOf(data)
+          if (!text.trim()) return false
+          put({ id: `report:${data.id ?? event.seq}`, role: 'assistant', requestId: reportTicket, text, time, streaming: false })
+          return true
+        }
         if (data.source?.kind && data.source.kind !== 'user') return false
         if (String(data.source?.rpcId || '').startsWith('world-workbench-')) return false
         const text = String(data.source?.rpcId || '').startsWith('world-taskbar-') ? data.content?.[0]?.text : textOf(data)

@@ -19,7 +19,7 @@ export async function createGitFixture() {
       stream.on('data', chunk => { bytes = Buffer.concat([bytes, chunk]); lossy ||= bytes.length > max; bytes = bytes.subarray(-max) })
       return { readFrom: () => ({ text: bytes.toString('utf8'), lossy }) }
     }
-    const collected = { stdout: collect(child.stdout, spec.stdio.stdout.maxBytes), stderr: collect(child.stderr, spec.stdio.stderr.maxBytes) }
+    const collected = { stdout: spec.stdio.stdout === 'pipe' ? undefined : collect(child.stdout, spec.stdio.stdout.maxBytes), stderr: collect(child.stderr, spec.stdio.stderr.maxBytes) }
     const terminate = () => { if (!child.killed) child.kill() }
     const done = new Promise(resolve => {
       child.once('error', error => resolve({ exitCode: null, signal: 'error', error }))
@@ -27,7 +27,7 @@ export async function createGitFixture() {
     })
     spec.signal?.addEventListener('abort', terminate, { once: true })
     if (input !== undefined) { child.stdin.on('error', () => {}); child.stdin.end(input) }
-    return { done, collected, terminate, waitForExit: () => done }
+    return { done, stdout: child.stdout, collected, terminate, waitForExit: () => done }
   } }
   const service = createVscodeGit({
     fs: { resolve: async (file, options) => resolve(options.cwd || root, file), processPath: file => file,

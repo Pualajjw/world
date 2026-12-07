@@ -18,13 +18,18 @@ export function createChatAccess() {
     },
     authenticated(req, port) {
       const bearer = /^Bearer (.+)$/u.exec(req.headers.authorization || '')?.[1]
-      const cookie = String(req.headers.cookie || '').split(';').map(value => value.trim())
-        .find(value => value.startsWith(cookieName(port) + '='))?.slice(cookieName(port).length + 1)
-      return equal(bearer) || equal(cookie)
+      const prefix = cookieName(port) + '='
+      // A same-site frame can send both the standalone and the partitioned cookie.
+      return equal(bearer) || String(req.headers.cookie || '').split(';').some(part => {
+        const cookie = part.trim()
+        return cookie.startsWith(prefix) && equal(cookie.slice(prefix.length))
+      })
     },
-    pair(value, port, res) {
+    pair(value, port, res, embedded) {
       if (!equal(value)) return false
-      res.setHeader('Set-Cookie', `${cookieName(port)}=${token}; HttpOnly; SameSite=Strict; Path=/api/`)
+      // The desktop embeds loopback as a third-party site. Scope its cookie to that top-level site.
+      const policy = embedded ? 'SameSite=None; Secure; Partitioned' : 'SameSite=Strict'
+      res.setHeader('Set-Cookie', `${cookieName(port)}=${token}; HttpOnly; ${policy}; Path=/api/`)
       return true
     },
   }

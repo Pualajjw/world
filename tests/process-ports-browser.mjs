@@ -65,7 +65,7 @@ try {
   await panel.getByRole('button', { name: '继续刷新', exact: true }).click()
   const geometry = await panel.evaluate(node => ({ rowHeight: node.querySelector('tbody tr').getBoundingClientRect().height,
     buttonHeight: node.querySelector('button').getBoundingClientRect().height }))
-  assert.deepEqual(geometry, { rowHeight: 36, buttonHeight: 36 })
+  assert.deepEqual(geometry, { rowHeight: 36, buttonHeight: 24 })
   const shots = process.env.WORLD_PORT_SHOTS_DIR
   if (shots) { await mkdir(shots, { recursive: true }); await page.screenshot({ path: join(shots, 'dsh-ports-desktop.png') }) }
   await win.getByRole('tab', { name: '进程', exact: true }).click()

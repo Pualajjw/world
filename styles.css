@@ -405,6 +405,12 @@ body:has([data-world-sidebar-toggle]) #root [data-sidebar-opener] { display: non
   .world-taskbar .world-version { display: none; }
 }
 .world-taskbar-right { height: 100%; display: flex; align-items: center; gap: 2px; margin-left: auto; padding-right: 8px; }
+.world-show-desktop {
+  position: absolute; inset: 0 0 0 auto; width: 5px; padding: 0;
+  border: 0; border-left: 1px solid var(--world-line); background: transparent; cursor: pointer;
+}
+.world-show-desktop:hover, .world-show-desktop:focus-visible { background: var(--world-hover); border-color: var(--world-muted); }
+.world-show-desktop:focus-visible { outline: 1px solid var(--world-accent); outline-offset: -1px; }
 .world-clock { padding: 2px 10px; border-radius: 4px; color: var(--world-ink); font-size: 12px; line-height: 15px; text-align: right; }
 .world-clock:hover { background: var(--world-hover); }
 .world-date { color: var(--world-muted); }
@@ -938,7 +944,9 @@ body[data-world-theme="light"] .world-control-card {
   box-sizing: border-box; transition: opacity .14s ease, transform .14s ease, visibility 0s;
   z-index: 5; display: flex; flex-direction: column; overflow: hidden; color: #cccccc;
   border: 1px solid var(--dsw-alias-border-l2, #383838); border-radius: 8px; background: var(--dsw-alias-bg-base, #1e1e1e);
-  box-shadow: 0 26px 66px rgba(0,0,0,.65); font: 13px/1.4 "Segoe UI", system-ui, sans-serif;
+  box-shadow: 0 26px 66px rgba(0,0,0,.65);
+  --world-vscode-ui-font: 13px/1.4 "Segoe UI", system-ui, sans-serif;
+  font: var(--world-vscode-ui-font);
 }
 /* 最大化：位置和尺寸由窗口给的 CSS 变量铺满（桌面顶栏到任务栏之间），这里只清掉圆角和最小尺寸约束 */
 .world-vscode-window.is-max { border-radius: 0; border-color: var(--dsw-alias-border-l2, #2a2a2a); box-shadow: none; min-width: 0; min-height: 0; }
@@ -1092,11 +1100,11 @@ body[data-world-theme="light"] .world-vscode-error-action:hover { background: rg
 .world-vscode-search-file-replace:hover:not(:disabled) { background: rgba(255,255,255,.1); color: #d4d4d4; }
 .world-vscode-search-file-replace:disabled { opacity: .35; cursor: default; }
 .world-vscode-search-glyph { flex: none; display: grid; place-items: center; color: #9d9d9d; }
-.world-vscode-search-input {
+:is(.world-vscode-search-input, .world-vscode-search-exclude) {
   min-width: 0; flex: 1; height: 100%; padding: 0 2px; border: 0; outline: 0;
   background: transparent; color: #d4d4d4; font: inherit; font-size: 12px;
 }
-.world-vscode-search-input::placeholder { color: #8b8b8b; }
+:is(.world-vscode-search-input, .world-vscode-search-exclude)::placeholder { color: #8b8b8b; }
 .world-vscode-search-flag {
   flex: none; min-width: 20px; height: 18px; padding: 0 3px; border: 0; border-radius: 3px;
   background: transparent; color: #9d9d9d; font: inherit; font-size: 11px; line-height: 18px; cursor: pointer;
@@ -1178,9 +1186,34 @@ body[data-world-theme="light"] .world-vscode-error-action:hover { background: rg
 /* 插件位置：当前工作区之外、但由别的插件挂在同一个 fs 上的目录 */
 .world-vscode-roots { flex: none; margin-top: 6px; padding-top: 5px; border-top: 1px solid #2b2b2b; }
 .world-vscode-roots-head {
+  display: flex; align-items: center; justify-content: space-between;
   padding: 2px 10px 4px; color: #8b8b8b; font-size: 10px; font-weight: 600;
   letter-spacing: .06em; text-transform: uppercase;
 }
+.world-category-title {
+  flex: 1; text-align: left; padding: 0; border: 0; background: transparent;
+  color: inherit; font: inherit; letter-spacing: inherit; cursor: pointer;
+}
+.world-category-title:focus-visible, .world-category-target { outline: 1px solid var(--world-accent); outline-offset: -1px; }
+.world-category-row, .world-category-form { display: flex; align-items: center; }
+.world-category-row > .world-vscode-root-entry { flex: 1; min-width: 0; }
+.world-category-row .world-vscode-sidebar-act, .world-category-form .world-vscode-sidebar-act { flex: none; }
+.world-category-files, .world-category-form { padding-inline-start: 1em; }
+.world-vscode-project-location { display: flex; align-items: center; }
+.world-vscode-project-location > button { flex: 1; min-width: 0; }
+.world-pb-version { flex: none; margin-inline-end: 8px; }
+.world-pb-version > .world-pb-version-trigger {
+  display: inline-flex; align-items: center; gap: .4em; width: auto; height: 22px;
+  padding-inline: .45em; white-space: nowrap; font: inherit; font-size: 11px;
+}
+.world-pb-version-trigger span { color: var(--world-muted); }
+.world-context-menu.world-pb-version-menu {
+  inset: auto; margin: 0; width: max-content; max-height: min(16rem, var(--version-menu-space, 100vh));
+  box-sizing: border-box; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+}
+.world-pb-version-menu button { display: flex; align-items: center; gap: .5em; white-space: nowrap; }
+.world-pb-version-menu button span { width: 1em; color: var(--world-accent); }
+.world-pb-version-menu button:focus-visible { background: var(--menu-hover); outline: 1px solid var(--world-accent); outline-offset: -1px; }
 .world-vscode-root-entry {
   width: 100%; min-height: 24px; display: flex; align-items: center; gap: 5px; padding: 2px 10px 2px 8px;
   overflow: hidden; border: 0; background: transparent; color: #cfcfcf; font-size: 12px; text-align: left;
@@ -1246,6 +1279,36 @@ body[data-world-theme="light"] .world-vscode-error-action:hover { background: rg
 .world-vscode-git-actions button:hover:not(:disabled) { background: #3f3f3f; }
 .world-vscode-git-actions button:disabled { border-color: #333; background: #2b2b2b; color: #7a7a7a; cursor: default; }
 .world-vscode-git-actions button:focus-visible { outline: 1px solid #007fd4; outline-offset: -1px; }
+/* 多选模式的「暂存所选」是这一屏的主动作：以前它和上面的同步/拉取/推送共用
+   .world-vscode-git-actions button，六颗按钮逐像素相同，看不出该点哪个。
+   选择器要多带一层 —— 通用规则是 (0,1,1)，单类名压不住它。 */
+.world-vscode-git-actions .world-vscode-git-pick-apply {
+  flex: 1; height: 24px; display: flex; align-items: center; justify-content: center;
+  border: 1px solid #007acc; border-radius: 3px; background: #007acc; color: #fff;
+  font: inherit; font-size: 11px; cursor: pointer; transition: background .12s;
+}
+.world-vscode-git-actions .world-vscode-git-pick-apply:hover:not(:disabled) { border-color: #1a8ad4; background: #1a8ad4; }
+.world-vscode-git-actions .world-vscode-git-pick-apply:disabled { border-color: #333; background: #2b2b2b; color: #7a7a7a; cursor: default; }
+.world-vscode-git-actions .world-vscode-git-pick-apply:focus-visible { outline: 1px solid #fff; outline-offset: -2px; }
+/* Diff 工具栏：六颗按钮原本 flex:1 等宽同色（实测各 138.5px），「暂存文件」和「刷新 Diff」同权重，
+   「左右对照」按下后只有 1px 蓝边、和 hover 态分不开。
+   这里只改 --button-* 变量：buttons.css 用 !important 锁的是 background/color/border 本身，
+   变量仍按特异性级联，所以不需要 !important；选择器要多带两层才压得住它的 :enabled:hover。 */
+.world-vscode-diff .world-vscode-diff-toolbar button { flex: 1 1 0; min-width: 0; }
+.world-vscode-diff .world-vscode-diff-toolbar button.is-primary:not(:disabled) {
+  flex: 2 1 0;
+  --button-fill: #007acc; --button-line: #007acc; --button-text: #fff;
+}
+.world-vscode-diff .world-vscode-diff-toolbar button.is-primary:not(:disabled):hover { --button-fill: #1a8ad4; --button-line: #1a8ad4; }
+.world-vscode-diff .world-vscode-diff-toolbar button.is-quiet:not(:disabled) { --button-text: var(--world-muted); }
+.world-vscode-diff .world-vscode-diff-toolbar button[aria-pressed="true"]:not(:disabled) {
+  --button-fill: color-mix(in srgb, var(--world-accent) 22%, transparent);
+  --button-line: var(--world-accent); --button-text: var(--world-accent);
+  font-weight: 600;
+}
+.world-vscode-diff .world-vscode-diff-toolbar button[aria-pressed="true"]:not(:disabled):hover {
+  --button-fill: color-mix(in srgb, var(--world-accent) 32%, transparent);
+}
 .world-vscode-git-msg {
   flex: none; margin: 0 10px 8px; padding: 4px 7px; border-radius: 3px;
   display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
@@ -1256,8 +1319,16 @@ body[data-world-theme="light"] .world-vscode-error-action:hover { background: rg
 .world-vscode-git-group { padding-top: 2px; }
 .world-vscode-git-group-head { height: 22px; display: flex; align-items: center; gap: 6px; padding: 0 6px 0 10px; color: #bbb; font-size: 11px; }
 .world-vscode-git-count { flex: none; color: #8f8f8f; font-size: 10px; font-style: normal; font-variant-numeric: tabular-nums; }
-.world-vscode-git-pick-toggle, .world-vscode-git-pick-diff { border: 0; background: transparent; font: inherit; color: inherit; cursor: pointer; }
-.world-vscode-git-pick-toggle:hover, .world-vscode-git-pick-diff:hover { text-decoration: underline; }
+/* 「多选 / 退出多选」是组头里的文字动作，「查看差异」的文件名是行内文字：
+   两者都不是按钮面，只在 hover 时给一层底色。 */
+.world-vscode-git-pick-toggle, .world-vscode-git-pick-diff {
+  border: 0; border-radius: 3px; background: transparent; font: inherit; color: inherit; cursor: pointer;
+}
+.world-vscode-git-pick-toggle { padding: 1px 5px; }
+.world-vscode-git-pick-diff { padding: 0; text-align: left; }
+.world-vscode-git-pick-toggle:hover:not(:disabled),
+.world-vscode-git-pick-diff:hover:not(:disabled) { background: rgba(255,255,255,.1); text-decoration: underline; }
+.world-vscode-git-pick-toggle:disabled, .world-vscode-git-pick-diff:disabled { color: var(--world-muted); cursor: default; }
 .world-vscode-git-pick-toggle:focus-visible, .world-vscode-git-pick-diff:focus-visible { outline: 1px solid var(--world-accent); }
 .world-vscode-git-group-act {
   margin-left: auto; width: 18px; height: 18px; display: grid; place-items: center;
@@ -1265,7 +1336,9 @@ body[data-world-theme="light"] .world-vscode-error-action:hover { background: rg
 }
 .world-vscode-git-group-head:hover .world-vscode-git-group-act,
 .world-vscode-git-group-act:focus-visible { opacity: 1; }
-.world-vscode-git-group-act:hover { background: rgba(255,255,255,.12); color: #fff; }
+.world-vscode-git-group-act:hover:not(:disabled) { background: rgba(255,255,255,.12); color: #fff; }
+.world-vscode-git-group-act:disabled { opacity: .3; cursor: default; }
+.world-vscode-git-group-act:focus-visible { outline: 1px solid var(--world-accent); outline-offset: -1px; }
 .world-vscode-git-history-row,
 .world-vscode-git-file { position: relative; height: 24px; display: flex; align-items: center; gap: 5px; padding: 0 6px 0 10px; color: #ccc; font-size: 12px; white-space: nowrap; cursor: pointer; }
 .world-vscode-git-history-row:hover,
@@ -1280,6 +1353,11 @@ body[data-world-theme="light"] .world-vscode-error-action:hover { background: rg
 .world-vscode-git-state.is-added { color: #73c991; }
 .world-vscode-git-state.is-danger { color: #e5534b; }
 .world-vscode-git-state.is-moved { color: #6cb6ff; }
+/* 浅色下沿用 VSCode Light+ 的这组色：深色那组的淡黄/淡绿落在 #f7f9fd 上只有 1.6~2:1，等于看不见 */
+body[data-world-theme="light"] .world-vscode-git-state.is-modified { color: #895503; }
+body[data-world-theme="light"] .world-vscode-git-state.is-added { color: #007100; }
+body[data-world-theme="light"] .world-vscode-git-state.is-danger { color: #ad0707; }
+body[data-world-theme="light"] .world-vscode-git-state.is-moved { color: #0b6bcb; }
 .world-vscode-git-file:hover .world-vscode-git-state { visibility: hidden; }
 .world-vscode-git-act {
   position: absolute; top: 3px; right: 5px; width: 18px; height: 18px; display: grid; place-items: center;
@@ -1288,10 +1366,12 @@ body[data-world-theme="light"] .world-vscode-error-action:hover { background: rg
 }
 .world-vscode-git-file:hover .world-vscode-git-act,
 .world-vscode-git-act:focus-visible { opacity: 1; pointer-events: auto; }
-.world-vscode-git-act:hover { background: rgba(255,255,255,.18); color: #fff; }
+.world-vscode-git-act:hover:not(:disabled) { background: rgba(255,255,255,.18); color: #fff; }
+.world-vscode-git-act:focus-visible { outline: 1px solid var(--world-accent); outline-offset: -1px; }
 .world-vscode-git-act:disabled { opacity: 0; pointer-events: none; }
-/* 目录的批量暂存键常显：手机没有 hover，藏起来就等于没有这个功能。 */
-.world-vscode-git-file.is-dir .world-vscode-git-act { opacity: .55; pointer-events: auto; }
+/* 目录的批量暂存键常显：手机没有 hover，藏起来就等于没有这个功能。
+   0.55 在浅色下约 #878e98，看着像禁用；抬到 .7 并让它跟文件行一样在 hover 时变实。 */
+.world-vscode-git-file.is-dir .world-vscode-git-act { opacity: .7; pointer-events: auto; }
 .world-vscode-git-file.is-dir:hover .world-vscode-git-act,
 .world-vscode-git-file.is-dir .world-vscode-git-act:focus-visible { opacity: 1; }
 .world-vscode-git-file.is-dir .world-vscode-git-act:disabled { opacity: .25; pointer-events: none; }
@@ -1481,6 +1561,13 @@ body[data-world-dsh-docked="true"] #root {
 /* 标签栏和其它滚动区一样只用 ::-webkit-scrollbar（见下面统一那段）：写 scrollbar-width 或
    scrollbar-color 都会让 Chromium 改用原生滚动条，3px 的细条会失效 */
 .world-vscode-tabs { height: 36px; flex: none; display: flex; overflow-x: auto; overflow-y: hidden; background: #252526; }
+/* Keep painter pane actions visible while only the view tabs scroll. */
+.world-srw-pane-tabs { display: flex; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+.world-srw-pane-grip, .world-srw-pane-close { flex: none; width: 1.65em; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.world-srw-pane-grip { cursor: grab; touch-action: none; user-select: none; }
+.world-srw-pane-grip:active { cursor: grabbing; }
+.world-srw-pane-grip:disabled { cursor: default; opacity: .4; }
+.world-srw-pane-grip:hover:not(:disabled), .world-srw-pane-close:hover { background: color-mix(in srgb, currentColor 15%, transparent); }
 .world-vscode-tab {
   min-width: 130px; max-width: 200px; flex: none; display: flex; align-items: center; gap: 6px;
   padding: 0 4px 0 10px; border-top: 1px solid transparent; border-right: 1px solid #333;
@@ -1705,20 +1792,34 @@ body[data-world-theme="light"] .world-vscode-window { --world-vscode-word-bg: rg
 .world-vscode-diff-note { flex: none; color: #e2c08d; }
 .world-vscode-diff-scroll { flex: 1; min-height: 0; overflow: auto; }
 .world-vscode-diff-rows { min-width: max-content; padding-bottom: 10px; font-family: Consolas, 'Cascadia Mono', ui-monospace, monospace; font-size: 12px; line-height: 19px; }
+.world-vscode-diff-rows.is-split { min-width: 0; }
+.world-diff-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.world-diff-pair .world-vscode-diff-text { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.world-diff-pair mark { background: transparent; color: inherit; font-weight: bold; text-decoration: underline; }
 .world-vscode-diff-line { display: flex; min-height: 19px; white-space: pre; }
 .world-vscode-diff-num { flex: none; width: 42px; padding-right: 8px; color: #6e7681; text-align: right; user-select: none; }
 .world-vscode-diff-sign { flex: none; width: 16px; color: #8b8b8b; text-align: center; user-select: none; }
 .world-vscode-diff-text { flex: 1; padding-right: 16px; color: #ccc; }
+/* Without line-height units leave all text in normal flow rather than skipping unsized chunks. */
+@supports (block-size: 1lh) {
+  .world-git-diff-chunk { display: inline-block; vertical-align: top; content-visibility: auto; contain-intrinsic-inline-size: auto none; }
+}
 .world-vscode-diff-line.is-add { background: rgba(46,160,67,.15); }
 .world-vscode-diff-line.is-add .world-vscode-diff-sign { color: #73c991; }
 .world-vscode-diff-line.is-del { background: rgba(248,81,73,.12); }
 .world-vscode-diff-line.is-del .world-vscode-diff-sign { color: #f48771; }
 .world-vscode-diff-line.is-hunk { background: rgba(56,139,253,.08); }
 .world-vscode-diff-line.is-hunk .world-vscode-diff-text { color: #6cb6ff; }
-.world-vscode-diff-hunk-button { font: inherit; line-height: inherit; color: inherit; background: transparent; border: 0; padding: 0; cursor: pointer; white-space: pre; }
+/* 块内暂存键：它是贴在 hunk 头里的行内动作，不是按钮面。
+   以前被全局按钮重置画成 76×21 的浅色方块，压在蓝色 hunk 头上像枚标签。 */
+.world-vscode-diff-hunk-button {
+  font: inherit; line-height: inherit; color: inherit; background: transparent;
+  border: 0; border-radius: 3px; padding: 0 4px; margin-inline-start: -4px; cursor: pointer; white-space: pre;
+}
 .world-vscode-diff-hunk-button::after { content: '  '; }
-.world-vscode-diff-hunk-button:hover:not(:disabled) { text-decoration: underline; }
+.world-vscode-diff-hunk-button:hover:not(:disabled) { background: color-mix(in srgb, currentColor 14%, transparent); text-decoration: underline; }
 .world-vscode-diff-hunk-button:disabled { color: var(--world-muted); cursor: default; }
+.world-vscode-diff-hunk-button:focus-visible { outline: 1px solid var(--world-accent); }
 .world-vscode-diff-line.is-meta .world-vscode-diff-text { color: #8b8b8b; }
 .world-vscode-diff-more { padding: 8px 12px; color: #8b8b8b; font-size: 11px; }
 .world-vscode-diff-message { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 24px 16px; color: #8b8b8b; font-size: 12px; line-height: 1.6; text-align: center; }
@@ -1788,6 +1889,7 @@ body[data-world-theme="light"] .world-vscode-window { --world-vscode-word-bg: rg
 .world-vscode-picker-input:focus { border-color: #007fd4; outline: 1px solid #007fd4; outline-offset: -1px; }
 .world-vscode-quickopen .world-vscode-picker-input { font-size: 12px; }
 .world-vscode-quickopen, .world-vscode-quickopen * { box-sizing: border-box; }
+.world-vscode-picker-row[aria-pressed="true"],
 .world-vscode-quickopen .world-vscode-picker-row[aria-selected="true"] { background: var(--dsw-alias-interactive-bg-active, #303e50); }
 @media (max-width: 600px) {
   .world-vscode-quickopen .world-vscode-picker-input { height: 40px; }
@@ -1905,7 +2007,11 @@ body[data-world-adjusting="true"] .world-plugin-window { transition: none; }
 }
 .world-plugin-body > [data-slot] { min-height: 100%; }
 .world-session-body { display: flex; flex-direction: column; height: 100%; }
-.world-session-body > * { flex: 1; min-height: 0; }
+.world-session-body > .world-vscode-chat-bar { flex: none; }
+.world-session-picker { flex: 1; min-width: 0; display: flex; align-items: center; gap: inherit; white-space: nowrap; }
+.world-session-picker select { flex: 1; min-width: 0; font: inherit; }
+/* Secretary tasks are followed from the parent assistant, not from their transcript. */
+[data-world-secretary-view] [data-composer-seat], [data-world-secretary-view] [data-conversation-region="composer"] { display: none; }
 .world-plugin-body > .world-journal { height: 100%; }
 .world-journal, .world-journal * { box-sizing: border-box; }
 .world-journal {
@@ -2771,7 +2877,16 @@ body[data-world-theme="light"] .world-vscode-window {
   border-color: var(--dsw-alias-border-l2, #e8edf6);
   background: var(--dsw-alias-bg-base, #fff);
 }
-body[data-world-theme="light"] .world-vscode-window :is(button, input, textarea):not(.is-highlight) { color: var(--dsw-alias-label-primary, #17233c); }
+/* 排除项都是自带配色、不能被这条通用文字色盖掉的控件：标题按钮要继承组头色，
+   Git 的暂存控件要各自的蓝底白字 / hunk 头蓝 / 组头次要色。 */
+body[data-world-theme="light"] .world-vscode-window :is(button, input, textarea):not(
+  .is-highlight, .world-pkg-title, .world-category-title,
+  .world-vscode-git-primary, .world-vscode-git-pick-apply, .world-vscode-git-pick-toggle,
+  .world-vscode-git-pick-diff, .world-vscode-diff-hunk-button,
+  .world-vscode-git-act, .world-vscode-git-group-act
+) { color: var(--dsw-alias-label-primary, #17233c); }
+/* The native approval action row follows the detail group; only its final action has the dark primary fill. */
+body[data-world-theme="light"] .world-vscode-window .world-vscode-chat [data-approval-key] [data-approval-scroll] + div > button:last-child { color: #fff; }
 body[data-world-theme="light"] .world-vscode-title-sep { background: rgba(15, 25, 40, .14); }
 body[data-world-theme="light"] .world-vscode-titlebar,
 body[data-world-theme="light"] .world-vscode-sidebar,
@@ -2877,7 +2992,7 @@ body[data-world-theme="light"] .world-vscode-git-file,
 body[data-world-theme="light"] .world-vscode-git-branch-name,
 body[data-world-theme="light"] .world-vscode-welcome strong,
 body[data-world-theme="light"] .world-vscode-textarea:not(.is-highlight),
-body[data-world-theme="light"] .world-vscode-search-input,
+body[data-world-theme="light"] :is(.world-vscode-search-input, .world-vscode-search-exclude),
 body[data-world-theme="light"] .world-vscode-picker-input { color: var(--dsw-alias-label-primary, #17233c); }
 body[data-world-theme="light"] .world-vscode-file:hover,
 body[data-world-theme="light"] .world-vscode-search-file-head:hover,
@@ -3054,9 +3169,6 @@ body[data-world-theme="light"] .world-vscode-tab.active {
   color: var(--dsw-alias-label-primary, #17233c);
   border-top-color: var(--world-accent);
 }
-body[data-world-theme="light"] .world-srw-view dd { background: #fff; color: #17233c; border-color: #d5dbea; }
-body[data-world-theme="light"] .world-srw-panes .cm-tooltip.world-srw-suggestions,
-body[data-world-theme="light"] .world-srw-view select option { color: #17233c; background: #fff; }
 body[data-world-theme="light"] .world-vscode-tab.is-current:not(.active) {
   background: var(--dsw-alias-bg-base, #fff);
   color: var(--dsw-alias-label-primary, #17233c);
@@ -3133,6 +3245,15 @@ body[data-world-theme="light"] .world-vscode-git-actions button {
 }
 body[data-world-theme="light"] .world-vscode-git-actions button:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, #eef1fa); }
 body[data-world-theme="light"] .world-vscode-git-actions button:disabled { border-color: var(--dsw-alias-border-l2, #e8edf6); background: var(--dsw-alias-bg-layer-2, #f1f3f5); color: var(--dsw-alias-label-tertiary, #94a0ad); }
+/* 排除出全局按钮重置后，这几颗暂存控件要自己把浅色三态补齐。
+   「暂存所选」仍住在 .world-vscode-git-actions 里，选择器要多带一层才压得住上面那条通用规则。 */
+body[data-world-theme="light"] .world-vscode-git-actions .world-vscode-git-pick-apply { border-color: #007acc; background: #007acc; color: #fff; }
+body[data-world-theme="light"] .world-vscode-git-actions .world-vscode-git-pick-apply:hover:not(:disabled) { border-color: #1a8ad4; background: #1a8ad4; }
+body[data-world-theme="light"] .world-vscode-git-actions .world-vscode-git-pick-apply:disabled { border-color: var(--dsw-alias-border-l2, #e8edf6); background: var(--dsw-alias-bg-layer-2, #f1f3f5); color: var(--dsw-alias-label-tertiary, #94a0ad); }
+body[data-world-theme="light"] :is(.world-vscode-git-pick-toggle, .world-vscode-git-pick-diff):hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, #eef1fa); }
+body[data-world-theme="light"] .world-vscode-git-act { color: var(--dsw-alias-label-secondary, #6b7280); }
+body[data-world-theme="light"] .world-vscode-git-act:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, #eef1fa); color: var(--dsw-alias-label-primary, #17233c); }
+body[data-world-theme="light"] .world-vscode-git-group-act:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, #eef1fa); color: var(--dsw-alias-label-primary, #17233c); }
 
 /* 桌面：浅色下用更干净的冷白底，光晕收弱，避免一大团蓝雾。 */
 body[data-world-theme="light"] .world-wall {
@@ -3703,12 +3824,32 @@ body[data-world-theme="light"] .world-confirm { background: rgba(0, 0, 0, .2); }
   .world-vscode-search-box { height: 40px; margin: 0 8px 8px; }
   .world-vscode-search-toggle, .world-vscode-search-replace-all { width: 28px; height: 28px; }
   .world-vscode-search-file-replace { width: 34px; height: 34px; }
-  .world-vscode-search-input { font-size: 13px; }
+  :is(.world-vscode-search-input, .world-vscode-search-exclude) { font-size: 13px; }
   .world-vscode-search-file-head { min-height: 38px; }
   .world-vscode-search-hit { height: 36px; font-size: 12.5px; }
   .world-vscode-output-actions button { height: 28px; }
   .world-vscode-git-message { font-size: 13px; }
   .world-vscode-git-history-row, .world-vscode-git-file, .world-vscode-git-group-head { height: 38px; }
+  /* 手机没有 hover：文件行的暂存键原本 opacity:0 + pointer-events:none（实测），
+     等于手机上根本没有这个功能，而手机又没有右键菜单可退。改成常显、28px、垂直居中，
+     状态字母留在它左边而不是像桌面那样被隐藏；组头的批量键同理。 */
+  .world-vscode-git-file:hover .world-vscode-git-state { visibility: visible; }
+  .world-vscode-git-act {
+    position: static; margin-inline-start: 4px; width: 28px; height: 28px;
+    opacity: 1; pointer-events: auto;
+  }
+  .world-vscode-git-file.is-dir .world-vscode-git-act { margin-inline-start: auto; opacity: 1; }
+  .world-vscode-git-act:disabled,
+  .world-vscode-git-file.is-dir .world-vscode-git-act:disabled { opacity: .3; pointer-events: none; }
+  .world-vscode-git-group-act { width: 28px; height: 28px; opacity: 1; }
+  .world-vscode-git-group-act:disabled { opacity: .3; }
+  /* 多选勾选框在 38px 的行里只有 13×13，点三次中一次 */
+  .world-vscode-git-file input[type="checkbox"] { width: 18px; height: 18px; }
+  /* 六颗按钮在 390px 里平分只剩 48px，「左右对照」会被裁：允许换行，并让主动作也按内容定宽
+     （只写 button 会被 is-primary 那条 flex:2 1 0 压住，它在手机上把「暂存文件」挤到 30px 溢出） */
+  .world-vscode-diff-toolbar { flex-wrap: wrap; }
+  .world-vscode-diff .world-vscode-diff-toolbar button,
+  .world-vscode-diff .world-vscode-diff-toolbar button.is-primary:not(:disabled) { flex: 1 1 auto; }
   /* 标签条抬到 40px；关闭键在手机上常显（没有 hover 就没有第二次机会），未保存的圆点一起留着。 */
   .world-vscode-tabs { height: 40px; }
   .world-vscode-editor { --vscode-tabs-h: 40px; }
@@ -4104,228 +4245,26 @@ body[data-world-app-replay] :is(.world-window-frame,.world-vscode-window,.world-
   .world-tool-settings-bar input[type="search"] { flex: 1 1 100%; }
   .world-tool-settings-count { flex: 1; }
 }
-
-/* PB painter: these are standard editor strips, placed below only inside a design group. */
-.world-srw-panes > .world-vscode-pane > .world-vscode-tabs { order: 1; }
-/* 设计组的标签是视图切换条，不是文件标签：矮 8px；所有标签等宽，切页时不再因为
-   当前标签按 max-content 撑开而整条重排（眼睛刚记住的位置就挪了）。 */
-.world-srw-panes { --vscode-tabs-h: 28px; }
-.world-srw-panes > .world-vscode-pane > .world-vscode-tabs { height: 28px; }
-.world-srw-panes .world-vscode-tab,
-.world-srw-panes .world-vscode-tab.active,
-.world-srw-panes .world-vscode-tab.is-current {
-  flex: 1 1 0; box-sizing: border-box; min-width: 64px; max-width: 200px; width: auto; position: relative; padding: 0 20px 0 7px;
+/* Reuse the existing margin: marking a line must not move the number, fold
+   arrow, test button or text (including wrapped visual lines). */
+.world-vscode-window { --world-git-added: var(--vscode-editorGutter-addedBackground, #487e02); --world-git-modified: var(--vscode-editorGutter-modifiedBackground, #1b81a8); --world-git-deleted: var(--vscode-editorGutter-deletedBackground, #f14c4c); }
+.world-vscode-gutter-row:not(.is-absolute)[data-git-change], .world-git-cm-gutter .cm-gutterElement { position: relative; }
+.world-vscode-window .world-git-cm-gutter { width: 0; overflow: visible; pointer-events: none; }
+.world-vscode-gutter-row[data-git-change]::before, .world-git-cm-gutter .cm-gutterElement::before {
+  content: ''; position: absolute; pointer-events: none; left: var(--world-run-width, 0px); top: 0; bottom: 0; width: 3px;
 }
-.world-srw-panes .world-vscode-tab-name { font-size: 11px; }
-.world-srw-panes .world-vscode-tab-icon { display: none; }
-.world-srw-panes .world-vscode-tab-close { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); }
-/* 视图切换条的非活跃标签要读得清：普通文件标签的次要色在浅色下对比度只有 4.35，
-   低于 AA。设计组里换成主文字色/更亮的次要色，选中态再加一点字重区分层级。 */
-.world-srw-panes .world-vscode-tab:not(.active):not(.is-current) { color: #b9b9b9; }
-.world-srw-panes .world-vscode-tab.active .world-vscode-tab-name { font-weight: 600; }
-body[data-world-theme="light"] .world-srw-panes .world-vscode-tab:not(.active):not(.is-current) { color: #4a5568; }
-.world-srw-declare-hint { margin: 0 .6em .3em; opacity: .64; font-size: 11px; line-height: 1.5; }
-.world-srw-view { flex: 1; min-height: 0; min-width: 0; overflow: auto; font: menu; color: inherit; }
-/* 空状态提示只是说明文字：正文色在整片空白里太抢眼，压到 68% 当次要信息
-   （深 #949494 / 浅 #5d6677，对面板底都在 5:1 以上） */
-.world-srw-note { margin: .6em; color: color-mix(in srgb, currentColor 68%, transparent); }
-/* 分类栏是工具栏，不是第二排标签：给它自己的底边和间距，别和下面的内容糊成一片。
-   属性栏和声明栏（Global/Shared/Instance…）都是同一类东西，分隔线要一起有；
-   列表里的翻页 nav 不算，别给它也加一条线。 */
-.world-srw-view nav { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 4px 6px; }
-.world-srw-view > nav[aria-label$="分类"] { border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent); }
-.world-srw-view select { max-width: 100%; }
-.world-srw-view button, .world-srw-view select { color: inherit; background: transparent; border: 1px solid var(--world-line); font: inherit; cursor: pointer; }
-/* 设计组的右栏跟 VSCode 主题走，不再用 Canvas 系统色：深色窗口里它会亮成一张白纸 */
-.world-srw-panes .cm-tooltip.world-srw-suggestions,
-.world-srw-view select option { color: #ddd; background: #252526; }
-.world-srw-view button[aria-pressed=true] {
-  box-shadow: inset 0 -2px var(--world-accent, #007acc);
-  background: color-mix(in srgb, currentColor 9%, transparent);
+.world-git-cm-gutter .cm-gutterElement::before { left: 0; }
+[data-git-change="added"]::before, .world-git-added::before { background: var(--world-git-added); }
+[data-git-change="modified"]::before, .world-git-modified::before { background: var(--world-git-modified); }
+.world-vscode-gutter-row[data-git-change^="deleted"]::before, .world-git-cm-gutter :is(.world-git-deleted, .world-git-deleted-top)::before {
+  z-index: 1; width: 0; height: 0; top: auto; bottom: -4px; border-block: 4px solid transparent; border-left: 4px solid var(--world-git-deleted);
 }
-.world-srw-row { display: block; width: 100%; text-align: left; overflow-wrap: anywhere; }
-/* 列表行原来零内边距、19px 高：首行直接贴着视图顶边，鼠标扫过也没有任何反馈。
-   行与行用 2px 间隙分开（不再每行套一个边框），选中行靠左侧强调条定位，八行里能一眼找到。 */
-.world-srw-view > div:has(> .world-srw-row) { display: flex; flex-direction: column; gap: 2px; padding: 4px 6px 6px; }
-.world-srw-view .world-srw-row { padding: 2px 7px; border-color: transparent; border-radius: 4px; }
-.world-srw-view .world-srw-row:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
-.world-srw-view .world-srw-row[aria-pressed=true] { box-shadow: inset 2px 0 var(--world-accent, #007acc); }
-/* 行内再分四段：来源、修饰、名字、行号。名字给正文色和字重，其余压到次要色——
-   一屏几十行时靠名字扫读，不必每行都从 owner 读起。 */
-.world-srw-view .world-srw-row { line-height: 1.45; }
-.world-srw-view .world-srw-owner, .world-srw-view .world-srw-kind { opacity: .62; }
-.world-srw-view .world-srw-name { font-weight: 600; }
-.world-srw-view .world-srw-line { margin-left: .4em; opacity: .55; font-size: 11px; font-variant-numeric: tabular-nums; }
-/* 属性表按两列排：左侧属性名、右侧值。窄栏里上下堆会把一屏挤成三四行一条。 */
-/* 属性分段：details/summary 原生折叠，展开状态由浏览器维持，不占 React 状态 */
-.world-srw-group { margin: 2px .5em; border: 1px solid color-mix(in srgb, currentColor 14%, transparent); border-radius: 4px; }
-.world-srw-group > summary { padding: 3px 6px; cursor: pointer; font-size: 11px; font-weight: 600; }
-.world-srw-group > summary > i { margin-left: 2px; font-style: normal; font-weight: 400; opacity: .6; }
-.world-srw-group > dl { margin: 0 .4em .4em; }
-.world-srw-view dl { margin: .5em; display: grid; grid-template-columns: minmax(64px, max-content) minmax(0, 1fr); gap: 3px 8px; align-items: center; }
-.world-srw-view dl > div { display: contents; }
-.world-srw-view dt { overflow-wrap: anywhere; }
-.world-srw-view dd { background: #252526; color: #ddd; border: 1px solid #3c3c3c; margin: 0; padding: 1px 3px; min-height: 1em; overflow-wrap: anywhere; }
-/* 布尔属性画成复选框：它是行内元素，baseline 下面留的空白会把这一行顶高 4px（19→23），
-   一整列属性就这一行不齐；改成块级。默认外观是系统灰/白，深色主题里一块白得扎眼，跟强调色走。 */
-.world-srw-view dd > input[type=checkbox] { display: block; margin: 1px 0; accent-color: var(--world-accent, #007acc); }
-.world-srw-code { margin: .5em; font-family: var(--vscode-editor-font-family, Consolas, monospace); user-select: text; }
-.world-srw-view.is-layout { background: #efefef; color: #111; }
-/* 画布缩放条：sticky 在画布顶部，不随窗口滚走；画布本身是浅色，按钮也固定浅色 */
-.world-srw-zoom {
-  position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 2px;
-  width: max-content; max-width: calc(100% - .6em); margin: .3em .3em 0; padding: 2px;
-  background: #f7f7f7; border: 1px solid #cfcfcf;
+.world-vscode-gutter-row[data-git-change="deleted-top"]::before, .world-git-cm-gutter .world-git-deleted-top::before { top: 0; bottom: auto; }
+/* Make the existing margin actionable without moving its marker, number or fold/run controls. */
+.world-vscode-window .world-git-change-hit {
+  position: absolute; z-index: 1; inset-block: 0; left: var(--world-run-width, 0px); width: var(--world-number-width, 1lh);
+  padding: 0; border: 0; background: transparent; pointer-events: auto; cursor: pointer;
 }
-.world-srw-zoom button { min-width: 26px; height: 22px; padding: 0 6px; border-color: #c8c8c8; background: #fff; color: #333; }
-.world-srw-zoom button:disabled { opacity: .45; cursor: default; }
-/* 触屏上清单行和分类按钮都要够得着：桌面 18px 的行高在手机上几乎点不中 */
-.world-vscode-window.is-phone .world-srw-row { padding: 5px 6px; }
-/* 事件 / 函数列表在手机上折成两段：名字一行、来源与行号一行。
-   名字单独占行后能大一号、不跟 `public function integer` 抢那 340px；
-   整块仍是一只 44px 上下的按钮，拇指点得中。 */
-.world-vscode-window.is-phone .world-srw-view .world-srw-row { min-height: 44px; padding: 7px 10px; border-radius: 6px; }
-/* 控制列表只有一行文字：44px 的块要让它垂直居中，否则字贴着上沿、下面空一大截 */
-.world-vscode-window.is-phone .world-srw-view .world-srw-row.is-control { display: flex; align-items: center; }
-.world-vscode-window.is-phone .world-srw-view .world-srw-row.is-script { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .34em; }
-.world-vscode-window.is-phone .world-srw-view .world-srw-row.is-script .world-srw-name { order: -1; flex: 1 0 100%; }
-/* 三种列表的名字统一一档字号：控制列表原来还是 12px，和事件/函数列表放一起像没对齐 */
-.world-vscode-window.is-phone .world-srw-view .world-srw-name { font-size: 14px; }
-.world-vscode-window.is-phone .world-srw-view .world-srw-row.is-script .world-srw-line { margin-left: auto; }
-.world-vscode-window.is-phone .world-srw-view > div:has(> .world-srw-row) { gap: 4px; padding: 8px 8px 10px; }
-.world-vscode-window.is-phone .world-srw-group > summary { padding: 6px 8px; }
-.world-vscode-window.is-phone .world-srw-view nav button { padding: 4px 8px; }
-/* 设计组标签在手机上仍比文件标签矮：键盘弹起后每一行高度都要省着用 */
-.world-vscode-window.is-phone .world-srw-panes { --vscode-tabs-h: 32px; }
-.world-vscode-window.is-phone .world-srw-panes > .world-vscode-pane > .world-vscode-tabs { height: 32px; }
-/* 关闭键是绝对定位的 20px，右边要留够 24px 才不会压住末字；
-   但只给当前标签留——想关别的先点它一下，那点宽度还给名字。 */
-.world-vscode-window.is-phone .world-srw-panes .world-vscode-tab:not(.active) .world-vscode-tab-close { display: none; }
-/* 八个视图在 340px 里必然放不下（最长的 Non-Visual Object List 要 120px），标签条本来就要横向滚。
-   既然躲不过滚动，就按内容给宽，让「Function List」完整显示，而不是八等分后每个都切成「Functi…」。 */
-.world-vscode-window.is-phone .world-srw-panes .world-vscode-tabs .world-vscode-tab { flex: 0 0 auto; min-width: 0; max-width: none; padding: 0 10px; }
-.world-vscode-window.is-phone .world-srw-panes .world-vscode-tabs .world-vscode-tab.active { padding-right: 24px; }
-.world-vscode-window.is-phone .world-srw-panes .world-vscode-tab-close,
-.world-vscode-window.is-phone .world-srw-panes .world-vscode-tab.is-dirty .world-vscode-tab-close { width: 20px; height: 22px; font-size: 14px; }
-/* 键盘占掉半屏时设计组放不下两栏：只留正在编辑的那一栏并让它占满。
-   没有一栏拿到焦点（比如焦点在侧栏搜索框）时全部保留，不能整块空白。 */
-body.has-keyboard .world-srw-panes.is-split:has(> .world-vscode-pane:focus-within) > .world-vscode-pane:not(:focus-within),
-body.has-keyboard .world-srw-panes.is-split:has(> .world-vscode-pane:focus-within) > .world-vscode-sash { display: none; }
-body.has-keyboard .world-srw-panes.is-split > .world-vscode-pane:focus-within {
-  left: 0 !important; top: 0 !important; width: 100% !important; height: 100% !important;
-}
-/* 键盘上只剩一两百像素正文时，说明文字和工具栏内边距先让位 */
-body.has-keyboard .world-srw-panes > .world-vscode-pane:focus-within .world-srw-declare-hint,
-body.has-keyboard .world-srw-panes > .world-vscode-pane:focus-within .world-srw-note { display: none; }
-body.has-keyboard .world-srw-panes > .world-vscode-pane:focus-within .world-srw-view nav { padding-block: 2px; }
-/* 选中控件的 PB 尺寸就在缩放条右边，省得来回切属性面板 */
-.world-srw-zoom-size { margin-left: 4px; padding: 0 4px; color: #555; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.world-vscode-window.is-phone .world-srw-zoom button { min-width: 32px; height: 28px; }
-.world-srw-window { display: flex; flex-direction: column; position: relative; box-sizing: border-box; min-width: min-content; margin: .3em; border: 2px solid; border-color: #fff #9aa0aa #9aa0aa #fff; background: #eee; }
-/* SRM menu painter: the 1126px reference has a 339px tree and a 787px menu preview. */
-.world-srm-layout { display: grid; grid-template-columns: minmax(0,339fr) minmax(0,787fr); height: 100%; background: white; color: #111; font: 12px Tahoma, "Microsoft YaHei", "Segoe UI", sans-serif; }
-.world-srm-layout section { min-width: 0; }
-/* 菜单树可以滚动；预览区必须 overflow:visible，否则下拉菜单和向右展开的子菜单
-   会被 section 的裁剪框切掉，z-index 无法突破。 */
-.world-srm-tree { overflow: auto; border-right: 4px ridge #ddd; }
-.world-srm-preview { overflow: visible; }
-.world-srm-layout ul { list-style: none; margin: 0; padding: 0; }
-.world-srm-layout button { border: 0; border-radius: 0; padding: 0; color: inherit; font: inherit; white-space: nowrap; }
-/* 标题栏和行一样给固定行盒：中英文回退字体不同，靠行高把基线钉住。 */
-.world-srm-tree header { position: sticky; top: 0; z-index: 1; height: 18px; line-height: 18px; background: #9bb6d2; box-shadow: 0 1px 0 rgba(0,0,0,.22); padding-inline: 4px; font-weight: bold; }
-.world-srm-tree ul { width: max-content; padding-left: 4px; }
-.world-srm-tree li > ul { margin-left: 5px; padding-left: 13px; border-left: 1px dotted #888; }
-.world-srm-tree-row { display: grid; grid-template-columns: 12px auto; align-items: center; gap: 4px; height: 16px; }
-/* 加号/减号不再用字形：12px 的字形在 8px 行盒里天生偏右下 1.25px，
-   改成两根 1px 的方块线，9×9 的框里十字正好落在整数像素上（中心 4.5）。 */
-.world-srm-tree .world-srm-toggle {
-  position: relative; box-sizing: content-box; width: 7px; height: 7px; font-size: 0;
-  border: 1px solid #888; align-self: start; margin-top: 4px;
-  background:
-    linear-gradient(currentColor, currentColor) center / 5px 1px no-repeat,
-    linear-gradient(currentColor, currentColor) center / 1px 5px no-repeat;
-}
-/* 视觉保持 7px 十字不变，用透明伪元素把点击区扩到约 21×17px（受 16px 行高限制，
-   纵向不跨到相邻行），避免鼠标/触摸误点到旁边的菜单名。 */
-.world-srm-tree .world-srm-toggle::before { content: ''; position: absolute; inset: -4px -6px; }
-.world-srm-tree .world-srm-toggle[aria-expanded="true"] {
-  background: linear-gradient(currentColor, currentColor) center / 5px 1px no-repeat;
-}
-.world-srm-tree .world-srm-label { grid-column: 2; justify-self: start; height: 16px; line-height: 16px; padding: 0 2px; }
-.world-srm-preview .world-srm-bar { display: flex; width: max-content; min-width: 100%; background: #efefef; border-block: 1px outset #ddd; }
-.world-srm-bar li { position: relative; }
-/* 菜单栏与下拉共用一个 20px 行盒：中文项以前比英文高 2px，蓝底会凸出来。 */
-.world-srm-preview .world-srm-entry { display: flex; align-items: center; justify-content: space-between; gap: .5em; width: 100%; height: 20px; line-height: 20px; padding: 0 5px; }
-.world-srm-preview .world-srm-popup { position: absolute; z-index: 1; left: 0; top: calc(100% + 1px); width: max-content; min-width: 100%; padding: 2px; border: 2px outset #ddd; background: #efefef; }
-.world-srm-popup .world-srm-popup { left: 100%; top: 0; }
-.world-srm-popup .world-srm-entry { padding: 0 12px; }
-.world-srm-entry hr { width: 100%; border: 0; border-top: 1px solid #999; }
-/* 行高亮跟着文字块走，切换按钮的方框不跟着染色；选中/展开的蓝底优先于 hover */
-.world-srm-tree .world-srm-label:not([aria-pressed=true]):hover,
-.world-srm-preview .world-srm-entry:not([aria-pressed=true]):not(.is-open):hover { background: rgba(0,120,215,.10); }
-.world-srm-layout button[aria-pressed=true], .world-srm-layout .world-srm-entry.is-open { background: #0078d7; color: white; box-shadow: none; }
-/* 窄屏打开 .srm 时横向两栏会被挤扁，改为上下两栏。 */
-@media (max-width: 640px) {
-  .world-srm-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 339fr) minmax(0, 787fr); }
-  .world-srm-tree { border-right: 0; border-bottom: 4px ridge #ddd; }
-}
-.world-srw-caption { text-align: center; flex: none; }
-.world-srw-client { flex: 1; position: relative; isolation: isolate; min-height: 0; background: radial-gradient(circle at 1px 1px, #888 .75px, transparent .8px) 0 0 / 8px 8px; }
-.world-srw-control { position: absolute; z-index: 1; box-sizing: border-box; cursor: default; color: #111; background: #efefef; overflow: hidden; white-space: pre-wrap; border: 1px dashed #888; }
-/* A PB groupbox is a background sibling, not the parent of the fields it frames.
-   It is a solid frame with its caption sitting on the top edge (PB paints the caption
-   over the border), while the dotted canvas still shows through the empty area. */
-.world-srw-control[data-type=groupbox] { z-index: 0; border: 1px solid #9a9a9a; background: transparent; overflow: visible; }
-.world-srw-control[data-type=groupbox] > span {
-  position: absolute; top: -7px; left: 6px; max-width: calc(100% - 24px);
-  padding: 0 4px; background: #eee; color: #333;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-/* `outset`/`inset` 的斜面是从边框色自己推明暗的：底色 #eee 和画布 #efefef 一样，
-   亮面直接消失，只剩底/右一道灰边，按钮看上去像只有半条边框。这里把两个斜面显式写出来。 */
-.world-srw-control[data-type=commandbutton], .world-srw-control[data-type=picturebutton] { display: grid; place-items: center; border: 2px solid; border-color: #fff #9aa0aa #9aa0aa #fff; }
-.world-srw-control[data-type=singlelineedit], .world-srw-control[data-type=multilineedit], .world-srw-control[data-type=datawindow], .world-srw-control[data-type=listbox], .world-srw-control[data-type=dropdownlistbox] { border: 2px solid; border-color: #9aa0aa #fff #fff #9aa0aa; background: white; }
-.world-srw-control[data-type=statictext], .world-srw-control[data-type=checkbox], .world-srw-control[data-type=radiobutton] { border: 0; }
-.world-srw-control.is-muted { color: #666; }
-.world-srw-control[aria-pressed=true] { outline: 1px dashed #007acc; outline-offset: -1px; }
-/* 多选集合里的其它控件：主选中往里缩、这些往外让，两个层级不糊在一起 */
-.world-srw-control.is-picked { outline: 1px dashed rgba(0, 122, 204, .55); outline-offset: 1px; }
-/* 分组框自己就是实线框，选中框往里缩会和边框糊成一条，改成往外让 1px */
-.world-srw-control[data-type=groupbox][aria-pressed=true] { outline-offset: 1px; }
-
-/* SRD band geometry is relative to the sheet, not to a row of band headers. */
-.world-srd-sheet { isolation: isolate; background: #fff; }
-.world-srd-band { flex: none; overflow: hidden; background: none; box-shadow: inset 0 -1px #d0d0d0; }
-.world-srd-band[data-selected=true] { outline: 1px dashed #007acc; outline-offset: -1px; }
-.world-srd-band-label { position: absolute; top: 1px; left: 2px; z-index: 2; font-size: 10px; color: #666; background: rgba(255,255,255,.6); pointer-events: none; }
-.world-srd-foreground { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
-.world-srd-foreground .world-srd-object { pointer-events: auto; }
-.world-srw-view .world-srd-object { padding: 0; border-radius: 0; overflow-wrap: anywhere; }
-.world-srd-object:is([data-type=text],[data-type=column],[data-type=compute]):not([aria-pressed=true]) { outline: 1px dashed rgba(59,130,246,.35); outline-offset: -1px; }
-
-.world-srw-code-input { box-sizing: border-box; width: 100%; height: 60%; overflow: hidden; resize: vertical; font: 1em Consolas, monospace; }
-/* 单行声明（外部函数、SRU 内联实例变量）不要占 60% 高度：一行一条，列表才排得下 */
-.world-srw-code-input[data-inline="true"] { height: auto; min-height: 26px; margin-block: 2px; }
-.world-srw-code-input .cm-editor { height: 100%; color: inherit; }
-.world-srw-code-input .cm-scroller { overflow: auto; font-family: inherit; }
-.world-srw-code-input .cm-content { caret-color: currentColor; }
-/* Above isolated panes and their sash. CodeMirror owns positioning and cleanup. */
-.world-srw-panes > div:has(> .world-srw-suggestions) { z-index: 5; }
-.world-srw-panes .cm-tooltip.world-srw-suggestions { max-width: 100%; box-sizing: border-box; }
-.world-srw-panes .world-srw-suggestions > ul { background-color: inherit; }
-/* Mouse I-beam, not the blinking insertion caret. Same hotspot in both themes. */
-.world-srw-view.is-script .cm-content { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M12 8h8m-4 0v16m-4 0h8' fill='none' stroke='white' stroke-width='2'/%3E%3C/svg%3E") 16 16, text; }
-body[data-world-theme="light"] .world-srw-view.is-script .cm-content { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M12 8h8m-4 0v16m-4 0h8' fill='none' stroke='black' stroke-width='2'/%3E%3C/svg%3E") 16 16, text; }
-
-
-/* Scripts and external declarations: leave the controls above a full-height code scroller. */
-.world-srw-view:is(.is-script, [data-srw-declare$="External"], [data-srw-declare="global"]:has(> .world-srw-application-source)) { display: flex; flex-direction: column; }
-.world-srw-view:is(.is-script, [data-srw-declare$="External"], [data-srw-declare="global"]:has(> .world-srw-application-source)) > :is(nav, .world-srw-declare-hint) { flex: none; }
-.world-srw-view:is(.is-script, [data-srw-declare$="External"], [data-srw-declare="global"]:has(> .world-srw-application-source)) > .world-srw-code-input { flex: 1; min-height: 0; height: auto; resize: none; }
-
-.world-vscode-pb-panel, .world-vscode-pb-panel form, .world-vscode-pb-panel label { display: flex; flex-direction: column; gap: .5em; }
-.world-vscode-pb-panel { padding: .8em; overflow: auto; overflow-wrap: anywhere; }
-.world-vscode-pb-panel form { margin-block: .6em; }
-.world-vscode-pb-panel summary, .world-vscode-pb-panel button:not(:disabled) { cursor: pointer; }
-.world-vscode-pb-panel input, .world-vscode-pb-panel select { min-width: 0; font: inherit; }
-.world-vscode-pb-panel [role="alert"], .world-vscode-pb-panel [role="status"] { white-space: pre-wrap; }
+.world-vscode-window .world-git-cm-gutter .world-git-change-hit { left: 0; width: 1lh; }
+.world-vscode-window :is([data-git-change="deleted"], .world-git-deleted) > .world-git-change-hit { bottom: -4px; }
+.world-git-change-hit:focus-visible { outline: 2px solid var(--world-accent); outline-offset: -2px; }

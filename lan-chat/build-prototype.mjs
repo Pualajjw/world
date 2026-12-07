@@ -5,9 +5,10 @@
 import { readFile, writeFile } from 'node:fs/promises'
 
 const root = new URL('.', import.meta.url)
-const [html, css, js, markdown] = await Promise.all([
+const [html, css, buttons, js, markdown] = await Promise.all([
   readFile(new URL('app.html', root), 'utf8'),
   readFile(new URL('app.css', root), 'utf8'),
+  readFile(new URL('../buttons.css', root), 'utf8'),
   readFile(new URL('app.js', root), 'utf8'),
   readFile(new URL('markdown.js', root), 'utf8'),
 ])
@@ -17,6 +18,7 @@ const scriptTag = '<script>\n' + markdown + '\nwindow.LAN_CHAT_DEMO = true;\n' +
 let output = html
   .replace('<title>局域网聊天 · LAN Chat</title>', '<title>局域网聊天 · 界面设计原型</title>')
   .replace('<link rel="stylesheet" href="./app.css" />', styleTag)
+  .replace('<link rel="stylesheet" href="./buttons.css" />', () => `<style>${buttons}</style>`)
   .replace('<script src="./markdown.js"></script>', '')
   .replace('<script src="./app.js"></script>', scriptTag)
 

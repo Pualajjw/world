@@ -1,3 +1,4 @@
+import './pb-language-fixture.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { foldScanner, nativeFoldRows } from '../vscode-folding.js'

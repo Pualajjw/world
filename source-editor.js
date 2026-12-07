@@ -1,5 +1,6 @@
+import { createFileTransfers } from './vscode-file-transfer.js'
 /** Session-authorized UTF-8 editing and read-only GBK viewing through DSH's filesystem. */
-import { dirname } from 'node:path'
+import { dirname, resolve } from 'node:path'
 
 const MAX_SOURCE_BYTES = 16 * 1024 * 1024
 const MAX_ENTRIES = 2000
@@ -44,9 +45,10 @@ function restoreMixed(before, after, raw, newline, spans) {
  * user opened that folder on purpose), but every write still goes through the
  * sandbox policy, so read-only and workspace-write keep their meaning.
  */
-export function createVscodeSourceEditor(ctx, { FsError, writableRoots, reveal, zip }) {
+export function createVscodeSourceEditor(ctx, { FsError, writableRoots, localTickets, nativeAction, zip, preparePbl }) {
   const fs = zip?.fs || ctx.fs
   const lifetime = new AbortController(), pending = new Set()
+  const transfers = createFileTransfers(ctx.fs, fs, zip)
   const fail = (message, code) => { throw new FsError(message, code) }
 
   async function sessionFor(id, signal, headerOnly) {
@@ -121,10 +123,17 @@ export function createVscodeSourceEditor(ctx, { FsError, writableRoots, reveal, 
     if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/u.test(raw)) fail('二进制文件不能当文本编辑。', 'FS_NOT_TEXT')
     const bom = raw.startsWith('\uFEFF') ? '\uFEFF' : ''
     if (bom) raw = raw.slice(1)
-    const endings = new Map()
-    for (const [ending] of raw.matchAll(/\r\n|\r|\n/gu)) endings.set(ending, (endings.get(ending) ?? 0) + 1)
-    const newline = [...endings].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '\n'
-    return { mixedRaw: endings.size > 1 ? raw : null, source: raw.replace(/\r\n?/gu, '\n'), version: before.version, bom, newline, encoding }
+    // No CR means the source already has the editor's LF representation (including
+    // single-line/empty files). Avoid allocating a regex match for every logical line.
+    const hasCR = raw.includes('\r')
+    let newline = '\n', mixedRaw = null
+    if (hasCR) {
+      const endings = new Map()
+      for (const [ending] of raw.matchAll(/\r\n|\r|\n/gu)) endings.set(ending, (endings.get(ending) ?? 0) + 1)
+      newline = [...endings].sort((a, b) => b[1] - a[1])[0][0]
+      if (endings.size > 1) mixedRaw = raw
+    }
+    return { mixedRaw, source: hasCR ? raw.replace(/\r\n?/gu, '\n') : raw, version: before.version, bom, newline, encoding }
   }
 
   /** Files and folders under one directory: the tree and the "open folder" dialog share this. */
@@ -146,6 +155,7 @@ export function createVscodeSourceEditor(ctx, { FsError, writableRoots, reveal, 
         : left.type === 'directory' ? -1 : 1)
     const path = fs.processPath(target)
     const parent = dirname(path)
+    if (typeof payload.root === 'string' && /\.workspace$/iu.test(path) && resolve(payload.root) === resolve(path)) preparePbl?.(path, entries)
     return {
       path,
       parent: !parent || parent === path ? '' : parent,
@@ -200,13 +210,18 @@ export function createVscodeSourceEditor(ctx, { FsError, writableRoots, reveal, 
       if (operation === 'probe') return probe(payload, active)
       if (operation === 'versions') return versions(payload, active)
       if (operation === 'list') return list(payload, active)
-      if (operation === 'reveal') {
-        if (typeof reveal !== 'function') fail('当前宿主不支持在资源管理器中显示。', 'WORLD_REVEAL_UNAVAILABLE')
-        const located = await locateExisting(payload, active)
-        if (located.entry?.type !== 'file' && located.entry?.type !== 'directory')
-          fail('只能显示已存在的文件或文件夹。', 'FS_NOT_REGULAR_FILE')
-        await reveal(zip?.isMember(located.target) ? zip.physical(located.target) : fs.processPath(located.target), active)
-        return { path: fs.processPath(located.target) }
+      if (operation === 'download-file') return transfers.download((await locate(payload, active)).target, active)
+      if (operation === 'prepare-file-action') {
+        const op = payload.action
+        if (!localTickets || !nativeAction || !['copy','reveal'].includes(op)) fail('当前环境不支持本机文件操作。', 'WORLD_REVEAL_UNAVAILABLE')
+        const check = async sig => {
+          const item = await locateExisting(payload, sig)
+          if (item.entry.type !== 'file' && !(op === 'reveal' && item.entry.type === 'directory')) fail('请选择已存在的文件或目录。', 'FS_NOT_REGULAR_FILE')
+          return item
+        }
+        await check(active)
+        // RPC only issues a ticket; no system UI, clipboard or temporary file until LOCAL redemption.
+        return localTickets.prepare(async sig => transfers.native(op, await check(sig), sig, nativeAction))
       }
       const { session, target } = await locate(payload, active)
       if (operation === 'open' || operation === 'pbtest') {
@@ -237,7 +252,8 @@ export function createVscodeSourceEditor(ctx, { FsError, writableRoots, reveal, 
       if (policy.mode === 'read-only') fail('只读模式下不能保存文件。', 'FS_SANDBOX_DENIED')
       if (policy.mode === 'workspace-write') {
         const roots = await Promise.all(writableRoots(policy).map(path => fs.resolve(path, { signal: active })))
-        if (!roots.some(root => fs.contains(root, target))) fail('文件在会话可写目录之外，保存已被拦截。', 'FS_SANDBOX_DENIED')
+        if (!roots.some(root => fs.contains(root, target))) fail('文件在会话可写目录之外，保存已被拦截。',
+          payload.pbProjectSave === true ? 'WORLD_PB_SAVE_OUTSIDE_WORKSPACE' : 'FS_SANDBOX_DENIED')
       }
       const current = await read(target, active)
       if (current.version !== payload.version) fail('文件在打开后被改动过，请重新打开再保存。', 'FS_STALE_VERSION')
@@ -245,7 +261,9 @@ export function createVscodeSourceEditor(ctx, { FsError, writableRoots, reveal, 
       const normalized = payload.source.replace(/\r\n?/gu, '\n')
       const content = current.bom + (current.mixedRaw != null ? restoreMixed(current.source, normalized, current.mixedRaw, current.newline, payload.spans) : normalized.replace(/\n/gu, current.newline))
       if (Buffer.byteLength(content, 'utf8') > MAX_SOURCE_BYTES) fail('文件超过 16 MiB，编辑器打不开。', 'FS_TOO_LARGE')
-      const saved = await fs.writeText(target, content, { kind: 'replaceIfVersion', version: payload.version }, active, policy)
+      const write = () => fs.writeText(target, content, { kind: 'replaceIfVersion', version: payload.version }, active, policy)
+      const projects = ctx.get?.('worldVscodeProjects')
+      const saved = projects?.saveSource ? await projects.saveSource({ path: fs.processPath(target), beforeSource: current.source, content, policy, signal: active, write, sessionId: payload.sessionId, expectedVersion: payload.version }) : await write()
       return {
         path: fs.processPath(target), source: (saved.after ?? normalized).replace(/^\uFEFF/u, '').replace(/\r\n?/gu, '\n'),
         version: saved.version,
@@ -258,5 +276,5 @@ export function createVscodeSourceEditor(ctx, { FsError, writableRoots, reveal, 
     return task.finally(() => pending.delete(task))
   }
 
-  return { call, sessionOf, async dispose() { lifetime.abort(); await Promise.allSettled([...pending]) } }
+  return { call, sessionOf, async dispose() { lifetime.abort(); await Promise.allSettled([...pending]); await transfers.dispose() } }
 }

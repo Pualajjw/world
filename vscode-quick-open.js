@@ -35,7 +35,7 @@ export function reserveTextFind(shortcuts, findOnly = false) {
   })
 }
 
-export function QuickOpen({ rpc, sessionId, root, cardRef, currentPath, onOpen, onClose }) {
+export function QuickOpen({ rpc, sessionId, root, cardRef, currentLabel, localEditor, recentFiles, onOpen, onClose }) {
   const [query, setQuery] = React.useState(''), [result, setResult] = React.useState(null)
   const [busy, setBusy] = React.useState(false), [error, setError] = React.useState('')
   const [selection, setSelection] = React.useState(0), [attempt, setAttempt] = React.useState(0)
@@ -62,12 +62,19 @@ export function QuickOpen({ rpc, sessionId, root, cardRef, currentPath, onOpen, 
     }, 200)
     return () => { controller.abort(); window.clearTimeout(timer) }
   }, [term, attempt, sessionId, root, rpc])
-  const files = term && position !== null && result?.query === term ? result.files : []
-  const canJump = Boolean(currentFile && position && currentPath)
+  const files = !term && !currentFile ? recentFiles : term && position !== null && result?.query === term ? result.files : []
+  const canJump = Boolean(currentFile && position && currentLabel)
+  const jumpHere = () => {
+    if (!localEditor) { onOpen(null, position); return }
+    // The picker may have opened from the toolbar. Leave focus on the target editor, not the button.
+    if (localEditor.reveal(position)) previous.current = null
+    onClose()
+  }
   React.useEffect(() => { cardRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }) }, [selection])
   let note = '输入文件名搜索；:行号[:列号] 跳转，也可输入 文件名:行号。'
   if (position === null) note = '请输入从 1 开始的行号，可在其后加 :列号。'
-  else if (currentFile) note = currentPath ? `在 ${nameOf(currentPath)} 中定位。` : '请先打开源码文件。'
+  else if (currentFile) note = currentLabel ? `在 ${currentLabel} 中定位。` : '请先打开代码编辑框。'
+  else if (!term && files.length) note = '当前项目最近打开的文件'
   else if (term) {
     if (error) note = error
     else if (busy || result?.query !== term) note = '正在搜索文件…'
@@ -87,8 +94,8 @@ export function QuickOpen({ rpc, sessionId, root, cardRef, currentPath, onOpen, 
       event.preventDefault(); setSelection(value => Math.max(0, Math.min(files.length - 1, value + (event.key === 'ArrowDown' ? 1 : -1))))
     } else if (event.key === 'Enter' && event.target === input.current) {
       event.preventDefault()
-      if (canJump) onOpen(null, position)
-      else if (!busy && files[selection]) onOpen(files[selection].path, position)
+      if (canJump) jumpHere()
+      else if ((!term || !busy) && files[selection]) onOpen(files[selection], position)
       else if (term && error) setAttempt(value => value + 1)
     }
   }
@@ -105,9 +112,9 @@ export function QuickOpen({ rpc, sessionId, root, cardRef, currentPath, onOpen, 
       term && error ? errorMessage(note, error) : note),
     h('div', { className: 'world-vscode-picker-list', role: 'listbox', 'aria-label': '文件搜索结果', 'aria-busy': Boolean(term && busy) },
       canJump && h('button', { type: 'button', role: 'option', 'aria-selected': true, className: 'world-vscode-picker-row',
-        onClick: () => onOpen(null, position) }, `跳转到${destination}`),
+        onClick: jumpHere }, `跳转到${destination}`),
       files.map((file, index) => h('button', { key: file.path, type: 'button', role: 'option', 'aria-selected': index === selection,
-        className: 'world-vscode-picker-row', title: file.path, onMouseEnter: () => setSelection(index), onClick: () => onOpen(file.path, position) },
+        className: 'world-vscode-picker-row', title: file.path, onMouseEnter: () => setSelection(index), onClick: () => onOpen(file, position) },
       h('span', { className: 'world-vscode-picker-root-name' }, nameOf(file.path)),
       h('span', { className: 'world-vscode-picker-root-note' }, directoryOf(file.path)))))))
 }

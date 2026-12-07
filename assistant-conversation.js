@@ -63,7 +63,7 @@ function ResidentConversation({ sessionId, conversationSeat, children }) {
   return active === sessionId ? children : null
 }
 
-/** Retaining observes the existing fixed brain; releasing never cancels its Host turn. */
+/** Releasing a viewed session never cancels its Host turn. */
 export function AssistantConversation({ sessionId, sessions, SessionProvider, renderSlot, conversationSeat }) {
   const [connection, setConnection] = React.useState(null)
   React.useEffect(() => {
@@ -71,7 +71,7 @@ export function AssistantConversation({ sessionId, sessions, SessionProvider, re
     let reference
     setConnection(null)
     try {
-      reference = sessions.retain(sessionId, { source: 'worldAssistantPanel', signal: abort.signal })
+      reference = sessions.retain(sessionId, { source: 'worldAssistantPanel', facets: { conversation: true }, signal: abort.signal })
       Promise.resolve(reference.ready).then(() => {
         if (!abort.signal.aborted) setConnection({ sessionId, reference })
       }, error => {
@@ -80,10 +80,70 @@ export function AssistantConversation({ sessionId, sessions, SessionProvider, re
     } catch (error) { setConnection({ sessionId, error: String(error?.message || error) }) }
     return () => { abort.abort(); reference?.release() }
   }, [sessions, sessionId])
-  if (!connection || connection.sessionId !== sessionId) return h('p', { role: 'status' }, '正在打开固定助手对话…')
-  if (connection.error) return h('p', { role: 'alert' }, errorMessage(`无法打开固定助手对话：${connection.error}`))
+  if (!connection || connection.sessionId !== sessionId) return h('p', { role: 'status' }, '正在打开对话…')
+  if (connection.error) return h('p', { role: 'alert' }, errorMessage(`无法打开对话：${connection.error}`))
   return h(SessionProvider, { session: connection.reference },
     h(ResidentConversation, { sessionId, conversationSeat }, renderSlot(ASSISTANT_CONVERSATION_SLOT, {})))
+}
+
+const noSubscription = () => () => {}
+const noSnapshot = () => null
+
+/** The reply ticket always belongs to the fixed assistant. Browsing does not rebind it. */
+export function TaskbarConversation({ assistantId, selectedId, folder, active, onSelect, rpc, sessions, ...native }) {
+  const list = React.useSyncExternalStore(sessions?.list?.subscribe || noSubscription, sessions?.list?.getSnapshot || noSnapshot)
+  const [created, setCreated] = React.useState([]), [busy, setBusy] = React.useState(false), [error, setError] = React.useState('')
+  const mounted = React.useRef(false)
+  React.useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  const rows = list?.byId || {}
+  // World secretary.js gives each task a direct parent and a durable “执行秘书 · …” title.
+  // cwd alone would mix in other assistants' tasks; origin alone also misses ordinary execution sessions.
+  const secretaries = React.useMemo(() => (list?.ids || []).map(id => list.byId[id])
+    .filter(row => row?.parentId === assistantId && row.title?.startsWith('执行秘书 · '))
+    .sort((a, b) => b.updatedAt - a.updatedAt), [list, assistantId])
+  const secretary = secretaries.find(row => row.id === selectedId)
+  const missing = selectedId !== assistantId && !created.includes(selectedId) && !secretary
+  const create = async () => {
+    if (busy || !sessions?.create) return
+    setBusy(true); setError('')
+    try {
+      const cwd = folder || rows[assistantId]?.cwd
+      let workspaceId
+      if (cwd) {
+        // As in the VSCode chat, attach the workspace so a blank session's native composer is usable.
+        try {
+          const result = await rpc.call('/api', 'world-vscode-sessions/resolve', { root: cwd })
+          workspaceId = (result?.value ?? result)?.workspaceId
+        } catch { /* Older hosts can create by cwd. */ }
+      }
+      if (!mounted.current) return
+      const id = await sessions.create(workspaceId ? { workspaceId } : cwd ? { cwd } : {})
+      if (!id) throw new Error('宿主未返回会话编号。')
+      if (mounted.current) {
+        setCreated(previous => previous.includes(id) ? previous : [...previous, id])
+        onSelect(id)
+      }
+    } catch (cause) { if (mounted.current) setError(String(cause?.message || cause)) }
+    finally { if (mounted.current) setBusy(false) }
+  }
+  if (!active) return h('div', { className: 'world-plugin-placeholder' }, '切回这个窗口后继续对话。')
+  return h('div', { className: 'world-session-body' },
+    h('div', { className: 'world-vscode-chat-bar' },
+      h('label', { className: 'world-session-picker' }, '助手 / 秘书',
+        h('select', { value: selectedId, 'aria-label': '切换助手或秘书会话', disabled: busy,
+          onChange: event => { setError(''); onSelect(event.target.value) } },
+        h('option', { value: assistantId }, '她的会话'),
+        missing && h('option', { value: selectedId, disabled: true }, '会话不可用'),
+        created.map((id, i) => h('option', { key: id, value: id }, rows[id]?.title || `新会话 ${i + 1}`)),
+        h('optgroup', { label: '秘书会话' }, secretaries.length
+          ? secretaries.map(row => h('option', { key: row.id, value: row.id }, `${row.title}${row.running ? '（运行中）' : ''}`))
+          : h('option', { disabled: true }, !list ? '宿主未提供会话列表' : list.phase === 'pending' ? '正在读取…' : '暂无秘书会话')))),
+      h('button', { type: 'button', className: 'world-vscode-chat-new', disabled: busy || !sessions?.create,
+        title: sessions?.create ? '新建独立会话，不更换任务栏助手' : '当前宿主不支持新建会话', onClick: create }, busy ? '新建中…' : '新建会话')),
+    error && h('div', { role: 'alert' }, `新建失败：${error}`),
+    h('div', { className: 'world-vscode-chat-body', 'data-world-secretary-view': secretary ? true : undefined },
+      missing ? h('p', { role: 'status' }, '这个会话已不在列表中，请选择其他会话。')
+        : h(AssistantConversation, { key: selectedId, sessionId: selectedId, sessions, ...native })))
 }
 
 /** Attribute only newly opened native portals to an interaction originating in this panel. */

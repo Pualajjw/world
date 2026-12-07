@@ -17,8 +17,10 @@
 import React from 'react'
 import {
   BROWSER_WORKSPACE, MAX_TABS, createGuestAttributes, createLeasePool, createTabStore,
-  describeBrowserFailure, hostLabel, parseBrowserAddress, resolveBrowserBridge, resolveBrowserHomeInput,
+  describeBrowserFailure, hostLabel, noVncSocketUrl, parseBrowserAddress, resolveBrowserBridge, resolveBrowserHomeInput,
 } from './browser-frame.js'
+import { attachNoVncRelay } from './novnc-transport.js'
+import { noVncDocument } from './novnc-document.js'
 import { PinGlyph, pinLabel } from './window-pin.js'
 
 const h = React.createElement
@@ -103,13 +105,14 @@ export function BrowserWindow({ toolHistory,
   rect, state, active, suspended, zIndex, pinned = false, onTogglePin,
   onActivate, onClose, onMinimize, onToggleMaximize,
   onDragStart, onDragMove, onDragEnd, onResizeStart, onTakeOver,
-  initialUrl = '', initialNonce = 0,
+  initialUrl = '', initialNonce = 0, tabStore, onCloseRunTab,
 }) {
   const [bridge] = React.useState(resolveBrowserBridge)
   const appOrigin = typeof window === 'undefined' ? undefined : window.location?.origin
   const initialLaunch = React.useRef(initialNonce)
   const [store] = React.useState(() => {
-    const instance = createTabStore()
+    const instance = tabStore || createTabStore()
+    if (instance.getSnapshot().tabs.length) return instance
     const parsed = typeof initialUrl === 'string' && initialUrl
       ? parseBrowserAddress(initialUrl, appOrigin) : undefined
     if (parsed?.ok) instance.addTab({ url: parsed.target.url, title: parsed.target.title, address: 'requested' })
@@ -129,6 +132,9 @@ export function BrowserWindow({ toolHistory,
   const noticeTimer = React.useRef(0)
 
   const activeTab = tabs.tabs.find(tab => tab.id === tabs.activeId) || null
+  const runView = Boolean(activeTab?.pbRunId)
+  // Host-configured run credentials are needed by the viewer, not by the address bar or desktop snapshots.
+  const shownAddress = activeTab?.pbRunId ? activeTab.url.split('?')[0] : activeTab?.url || ''
   const minimized = state === 'min'
   const maximized = state === 'max'
   const hiddenViews = Boolean(suspended) || minimized
@@ -140,8 +146,8 @@ export function BrowserWindow({ toolHistory,
   }
 
   React.useEffect(() => {
-    if (!addressFocused) setAddress(activeTab?.url || '')
-  }, [activeTab?.url, activeTab?.title, addressFocused])
+    if (!addressFocused) setAddress(shownAddress)
+  }, [shownAddress, activeTab?.title, addressFocused])
 
   React.useEffect(() => () => {
     aliveRef.current = false
@@ -231,6 +237,8 @@ export function BrowserWindow({ toolHistory,
       return
     }
 
+    const socket = mode === 'iframe' && noVncSocketUrl(current.url)
+    if (socket) mode = 'novnc'
     const element = document.createElement(mode === 'webview' ? 'webview' : 'iframe')
     element.className = 'world-browser-frame'
     element.setAttribute('title', `浏览器标签 ${tab.id}`)
@@ -276,6 +284,16 @@ export function BrowserWindow({ toolHistory,
         listen(name, () => { unmountGuest(tab.id); fail(tab.id, { code: 'GONE', description: '网页进程已退出，请重试' }) })
       }
       listen('focus', () => onTakeOver?.())
+    } else if (mode === 'novnc') {
+      // Local viewer code only. The remote sends framebuffer data, never a World-origin document.
+      element.setAttribute('sandbox', 'allow-scripts allow-forms')
+      element.setAttribute('referrerpolicy', 'no-referrer')
+      element.setAttribute('title', 'noVNC 远程桌面')
+      element.style.colorScheme = 'var(--world-button-scheme, light dark)'
+      const relay = window.location.protocol === 'https:' && socket.protocol === 'ws:'
+      if (relay) guest.disposers.push(attachNoVncRelay(element, socket))
+      element.srcdoc = noVncDocument(socket, relay)
+      listen('load', () => store.update(tab.id, { loading: false }))
     } else {
       element.setAttribute('sandbox', IFRAME_SANDBOX)
       element.setAttribute('referrerpolicy', 'no-referrer')
@@ -320,19 +338,23 @@ export function BrowserWindow({ toolHistory,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabs, hiddenViews])
 
+  const closeTab = tab => tab.pbRunId && onCloseRunTab ? onCloseRunTab(tab) : store.closeTab(tab.id)
   const navigate = value => {
     const parsed = parseBrowserAddress(value, appOrigin)
     if (!parsed.ok) { showNotice(describeBrowserFailure(parsed.reason)); return false }
     const id = store.activeId
     if (!id) return false
     store.update(id, {
-      url: parsed.target.url, title: parsed.target.title, address: 'requested',
+      url: parsed.target.url, title: parsed.target.title, address: 'requested', pbRunId: null,
       error: null, loading: true, canGoBack: false, canGoForward: false,
     })
     setAddress(parsed.target.url)
     const guest = guestsRef.current.get(id)
     if (guest?.mode === 'webview' && guest.ready) {
       void Promise.resolve(guest.element.loadURL?.(parsed.target.url)).catch(error => fail(id, error))
+    } else if (guest?.mode === 'novnc' || (guest?.mode === 'iframe' && noVncSocketUrl(parsed.target.url))) {
+      // Never reuse a remote document with the local viewer's sandbox, or vice versa.
+      unmountGuest(id)
     } else if (guest?.mode === 'iframe') {
       guest.element.src = parsed.target.url
     }
@@ -344,7 +366,7 @@ export function BrowserWindow({ toolHistory,
     const guest = id ? guestsRef.current.get(id) : null
     if (action === 'home') {
       if (id) store.update(id, {
-        url: '', title: '新标签页', address: 'requested', error: null,
+        url: '', title: '新标签页', address: 'requested', pbRunId: null, error: null,
         loading: false, canGoBack: false, canGoForward: false, mode: 'pending',
       })
       return
@@ -352,6 +374,11 @@ export function BrowserWindow({ toolHistory,
     if (action === 'external') {
       if (activeTab?.url) window.open(activeTab.url, '_blank', 'noopener')
       else showNotice('当前是起始页，没有可在系统浏览器打开的网址')
+      return
+    }
+    if (action === 'reload' && guest?.mode === 'novnc') {
+      unmountGuest(id)
+      store.update(id, { loading: true })
       return
     }
     if (action === 'retry') {
@@ -378,10 +405,11 @@ export function BrowserWindow({ toolHistory,
   const onAddressKeyDown = event => {
     if (event.key === 'Enter') {
       event.preventDefault()
-      if (navigate(address)) event.currentTarget.blur()
+      if (activeTab?.pbRunId && address === shownAddress) { command('reload'); event.currentTarget.blur() }
+      else if (navigate(address)) event.currentTarget.blur()
     } else if (event.key === 'Escape') {
       event.preventDefault()
-      setAddress(activeTab?.url || '')
+      setAddress(shownAddress)
       event.currentTarget.blur()
     }
   }
@@ -392,7 +420,8 @@ export function BrowserWindow({ toolHistory,
     : { '--vscode-x': `${rect.x}vw`, '--vscode-y': `${rect.y}vh`,
       '--vscode-w': `${rect.w}vw`, '--vscode-h': `${rect.h}vh`, zIndex }
 
-  const banner = notice || (compat && !compatDismissed
+  const reloadButton = h(Cap, { label: '刷新', onClick: () => command('reload') }, h(Icon, { name: 'reload' }))
+  const banner = notice || (compat && activeTab?.mode !== 'novnc' && !compatDismissed
     ? '兼容模式：当前环境无法创建独立网页容器，部分网站会拒绝嵌入。'
     : '')
 
@@ -402,7 +431,7 @@ export function BrowserWindow({ toolHistory,
     'aria-label': '浏览器', 'aria-hidden': minimized, style, onPointerDown: onActivate,
   },
     toolHistory,
-  h('header', {
+    !runView && h('header', {
       className: 'world-vscode-titlebar',
       onPointerDown: onDragStart, onPointerMove: onDragMove, onPointerUp: onDragEnd, onPointerCancel: onDragEnd,
       onDoubleClick: event => { if (!event.target.closest('button')) onToggleMaximize() },
@@ -423,28 +452,34 @@ export function BrowserWindow({ toolHistory,
         h(Cap, { label: '关闭', close: true, onClick: onClose },
           h('svg', { width: 10, height: 10, viewBox: '0 0 10 10', 'aria-hidden': true },
             h('path', { d: 'M0 0l10 10M10 0L0 10', stroke: 'currentColor', strokeWidth: 1 }))))),
-    h('div', { className: 'world-browser-tabs', role: 'tablist', 'aria-label': '浏览器标签' },
+    h('div', { className: 'world-browser-tabs', role: 'tablist', 'aria-label': '浏览器标签',
+      ...(runView && {
+        onPointerDown: event => { if (event.target === event.currentTarget) onDragStart?.(event) },
+        onPointerMove: onDragMove, onPointerUp: onDragEnd, onPointerCancel: onDragEnd,
+      }),
+    },
+      runView && reloadButton,
       tabs.tabs.map(tab => h('div', {
         key: tab.id, role: 'tab', 'aria-selected': tab.id === tabs.activeId,
         className: `world-browser-tab${tab.id === tabs.activeId ? ' on' : ''}`,
         'data-world-browser-tab': tab.id, title: tab.title,
         onClick: () => store.activate(tab.id),
-        onAuxClick: event => { if (event.button === 1) { event.preventDefault(); store.closeTab(tab.id) } },
+        onAuxClick: event => { if (event.button === 1) { event.preventDefault(); closeTab(tab) } },
       },
         h('span', { className: 'world-browser-tab-title' }, tab.title || hostLabel(tab.url)),
         h('button', {
-          type: 'button', className: 'world-browser-tab-close', title: '关闭标签', 'aria-label': '关闭标签',
-          onClick: event => { event.stopPropagation(); store.closeTab(tab.id) },
+          type: 'button', className: 'world-browser-tab-close', title: tab.pbRunId ? '关闭标签并强制退出本次 PB 程序' : '关闭标签', 'aria-label': '关闭标签',
+          onClick: event => { event.stopPropagation(); closeTab(tab) },
         }, '×'))),
       h('button', {
         type: 'button', className: 'world-browser-tab-add', title: '新建标签', 'aria-label': '新建标签',
         'data-world-browser-add': true, disabled: tabs.tabs.length >= MAX_TABS,
         onClick: () => { if (!store.addTab()) showNotice(describeBrowserFailure('tab-limit')) },
       }, '+')),
-    h('div', { className: 'world-browser-toolbar' },
+    !runView && h('div', { className: 'world-browser-toolbar' },
       h(Cap, { label: '后退', disabled: !activeTab?.canGoBack || compat, onClick: () => command('back') }, h(Icon, { name: 'back' })),
       h(Cap, { label: '前进', disabled: !activeTab?.canGoForward || compat, onClick: () => command('forward') }, h(Icon, { name: 'forward' })),
-      h(Cap, { label: '刷新', onClick: () => command('reload') }, h(Icon, { name: 'reload' })),
+      reloadButton,
       h(Cap, { label: '起始页', onClick: () => command('home') }, h(Icon, { name: 'home' })),
       h('input', {
         className: 'world-browser-address', type: 'text', value: address,

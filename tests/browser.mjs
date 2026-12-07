@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { checkLanChatInput } from './lan-chat-browser.mjs'
+import { checkLanChatInput, checkLanChatSidebar } from './lan-chat-browser.mjs'
 import { checkBrowserHomeSearch, checkBrowserWindow } from './browser-frame.browser.mjs'
 import { checkWindowRestore } from './window-restore.mjs'
 import { checkDesktopTools } from './desktop-browser.mjs'
@@ -1298,6 +1298,7 @@ try {
   await checkUpdates(browser, bundle.outputFiles[0].text, process.env.WORLD_UPDATE_SHOTS_DIR)
   await checkQuickOpen(browser, bundle.outputFiles[0].text, process.env.WORLD_QUICK_OPEN_SHOTS_DIR)
   await checkBatchStart(browser, bundle.outputFiles[0].text)
+  await checkLanChatSidebar(browser)
   await checkLanChatInput(browser, root)
 } finally {
   desktopBridge.dispose()

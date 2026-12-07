@@ -1,3 +1,4 @@
+import { vscodeExtensions } from './vscode-extensions.js'
 /**
  * A small, dependency-free syntax tokenizer for the built-in editor.
  *
@@ -70,14 +71,7 @@ const SQL_CONTROL = new Set([
 ])
 const SQL_KEYWORD = new Set(['null', 'true', 'false', 'primary', 'key', 'foreign', 'references', 'default', 'unique', 'index', 'view'])
 
-export const PB_CONTROL = new Set(('if then else elseif end for to step next do loop while until choose case return exit continue try catch finally throw halt goto on event call trigger select from where into using connect disconnect commit rollback fetch declare cursor open close execute prepare describe').split(' '))
-export const PB_KEYWORD = new Set(('global local shared public private protected type within forward prototypes variables function subroutine library alias system rpc ref readonly autoinstantiate and or not mod create destroy this super parent ancestor throws dynamic sqlsa sqlca true false null').split(' '))
-export const PB_TYPES = new Set(('any blob boolean byte char character date datetime decimal dec double integer int long longlong longptr real string time uint unsignedinteger ulong unsignedlong window userobject application transaction datawindow datastore commandbutton statictext singlelineedit multilineedit').split(' '))
-
-const CODE_SPECS = {
-  powerbuilder: { line: ['//'], block: [['/*', '*/']], quotes: '\'"', control: PB_CONTROL, keyword: PB_KEYWORD,
-    types: PB_TYPES, insensitive: true, escape: '~', enums: true, functions: true,
-    metadata: /(?:@[^\n]*|\$PBExport(?:Header|Comments)\$[^\n]*)/iy },
+export const CODE_SPECS = {
   javascript: { line: ['//'], block: [['/*', '*/']], quotes: '\'"`', control: JS_CONTROL, keyword: JS_KEYWORD, constant: JS_CONSTANT },
   typescript: { line: ['//'], block: [['/*', '*/']], quotes: '\'"`', control: JS_CONTROL, keyword: JS_KEYWORD, constant: JS_CONSTANT },
   clike: { line: ['//'], block: [['/*', '*/']], quotes: '\'"', control: JS_CONTROL, keyword: JS_KEYWORD, constant: JS_CONSTANT },
@@ -114,9 +108,6 @@ const EXTENSIONS = {
   c: 'clike', h: 'clike', cc: 'clike', cpp: 'clike', cxx: 'clike', hpp: 'clike', hh: 'clike',
   java: 'clike', cs: 'clike', go: 'clike', rs: 'clike', php: 'clike', swift: 'clike',
   kt: 'clike', kts: 'clike', scala: 'clike', dart: 'clike', m: 'clike', mm: 'clike',
-  sra: 'powerbuilder', sru: 'powerbuilder', srw: 'powerbuilder', srd: 'powerbuilder', srm: 'powerbuilder',
-  srf: 'powerbuilder', srs: 'powerbuilder', srq: 'powerbuilder', srp: 'powerbuilder',
-  pb: 'powerbuilder', pbtest: 'powerbuilder', powerscript: 'powerbuilder',
 }
 const FILENAMES = {
   dockerfile: 'shell', makefile: 'shell', '.bashrc': 'shell', '.zshrc': 'shell', '.profile': 'shell',
@@ -127,7 +118,7 @@ const LANGUAGE_LABEL = {
   javascript: 'JavaScript', typescript: 'TypeScript', json: 'JSON', css: 'CSS', html: 'HTML',
   xml: 'XML', markdown: 'Markdown', python: 'Python', ruby: 'Ruby', lua: 'Lua', sql: 'SQL',
   shell: 'Shell', batch: 'Batch', powershell: 'PowerShell', yaml: 'YAML', toml: 'TOML',
-  ini: 'INI', clike: 'C-like', powerbuilder: 'PowerBuilder',
+  ini: 'INI', clike: 'C-like',
 }
 
 /** Language id for a path, or null when the editor should not colour it. */
@@ -137,11 +128,12 @@ export function languageOf(path) {
   if (FILENAMES[name]) return FILENAMES[name]
   const dot = name.lastIndexOf('.')
   if (dot < 0) return null
-  return EXTENSIONS[name.slice(dot + 1)] ?? null
+  const ext = name.slice(dot + 1)
+  return EXTENSIONS[ext] ?? (vscodeExtensions.getSnapshot()?.language.extensions.has(ext) ? 'powerbuilder' : null)
 }
 
 export function languageLabel(language) {
-  return LANGUAGE_LABEL[language] ?? ''
+  return LANGUAGE_LABEL[language] ?? (language === 'powerbuilder' ? 'PowerBuilder' : '')
 }
 
 const NUMBER_RE = /(?:0[xX][\da-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|(?:\d[\d_]*\.?[\d_]*|\.\d[\d_]*)(?:[eE][+-]?\d+)?)(?:[a-zA-Z]{1,3}\b)?/y
@@ -184,7 +176,7 @@ function quotedEnd(source, cursor, quote, escape, multiline, state) {
 }
 
 /** Scan a C-like language: line/block comments, quoted strings, numbers, keywords. */
-function scanCode(source, spec, resume, lineState) {
+export function scanCode(source, spec, resume, lineState) {
   const builder = createBuilder(resume?.lines)
   const length = source.length
   const { control, keyword, constant } = spec
@@ -302,36 +294,6 @@ function scanCode(source, spec, resume, lineState) {
     index++
   }
   return builder.lines
-}
-
-/** One physical line for the live SRW stream parser. Only block comments cross lines
- * in this tokenizer. Both editor surfaces share token rules and theme class names. */
-export function powerScriptLineTokens(line, state) {
-  return scanCode(line, CODE_SPECS.powerbuilder, undefined, state)[0]
-}
-
-/** A PB line is determined by its text and its incoming block-comment state.
- * Reuse rows across newline insertions/deletions without keeping old document revisions.
- * Store only .rows after the pass; retaining the scanner would chain previous passes.
- * One entry per unique line means roughly 9× the text size (a 200 KiB draft ≈ 2 MiB,
- * the ceiling of the native editor), and the map is rebuilt per pass. */
-export function powerScriptPass(previous) {
-  const rows = [new Map(), new Map()]
-  function scan(line, state) {
-    const mode = state.blockComment ? 1 : 0, map = rows[mode]
-    let entry = map.get(line) || previous?.[mode].get(line)
-    if (!entry) {
-      // A substring can pin an entire textarea snapshot through a single surviving token.
-      // Make one independent UTF-16 string on a miss, not one copy per token or keystroke.
-      // 前缀拼接再切片会生成一个不共享父 buffer 的扁平字符串，比 JSON 往返便宜得多。
-      const own = (' ' + line).slice(1)
-      const tokens = powerScriptLineTokens(own, state)
-      entry = { text: own, tokens, blockComment: Boolean(state.blockComment) }
-    }
-    map.set(entry.text, entry); state.blockComment = entry.blockComment
-    return entry.tokens
-  }
-  return { rows, scan }
 }
 
 /** JSON: keys, strings, numbers and literals. */
@@ -522,12 +484,8 @@ function scanMarkup(source, state) {
 }
 
 // Keep only primitives in state: the viewport tokenizer checkpoints it with a shallow copy.
-const PB_FENCES = new Set(['pbtest', 'powerscript', 'powerbuilder'])
-const embeddedCpp = { ...CODE_SPECS.clike,
-  keyword: new Set('alignas auto const constexpr extern inline namespace new nullptr operator private public sizeof static struct template typedef typename union using virtual volatile'.split(' ')),
-  types: new Set('bool char double float int int32_t int64_t long short signed uint32_t uint64_t unsigned void'.split(' ')) }
 
-export function markdownRegion(line, state) {
+export function markdownRegion(line, state, fences = vscodeExtensions.getSnapshot()?.language.fences) {
   // Without a backtick or tilde no fence marker can start, so the line keeps the current
   // region. This is the per-line hot path for prose and for code inside a fence.
   if (line.indexOf('`') < 0 && line.indexOf('~') < 0) return state.fence ? (state.pbFence ? 'pb' : 'other') : 'prose'
@@ -541,78 +499,9 @@ export function markdownRegion(line, state) {
   if (!match || (match[1][0] === '`' && match[2].includes('`'))) return 'prose'
   state.fence = match[1]
   state.fenceLang = match[2].trim().split(/[\s:;,?{]/u, 1)[0].toLowerCase()
-  state.pbFence = PB_FENCES.has(state.fenceLang)
+  state.pbFence = !!fences?.has(state.fenceLang)
   state.blockComment = false; state.quote = ''; state.native = ''
   return 'open'
-}
-
-function embeddedLine(line, state) {
-  if (!state.blockComment && !state.quote) {
-    if (!state.native) {
-      const begin = /^\s*@(c|cpb|cs|cspb|rust|rustpb|go|gopb|pypb)(?:\s|$)/iu.exec(line)
-      if (begin) { state.native = begin[1].toLowerCase(); return [{ type: 'meta', text: line }] }
-    } else if (/^\s*@end\s+(\w+)\s*$/iu.exec(line)?.[1].toLowerCase() === state.native) {
-      state.native = ''; return [{ type: 'meta', text: line }]
-    }
-  }
-  const spec = !state.native ? CODE_SPECS.powerbuilder : state.native === 'pypb' ? CODE_SPECS.python : embeddedCpp
-  return scanCode(line, spec, undefined, state)[0]
-}
-
-/** Local fence ordinals match pbnpm --markdown-block (including shared-only PB fences).
- * Leave includes, metadata, and test compilation to the CLI, using the original file. */
-// The lexical part is independent of line numbers and previously discovered tests.
-// A CM leaf can replay its sparse events whenever its incoming fence/comment state matches.
-const testLead = /^(?:@|(?:end|forward|type|public|private|protected|global|local|subroutine|function)\b)/i
-export function markdownTestEvent(line, state) {
-  const region = markdownRegion(line, state)
-  if (region === 'open' && state.pbFence) return true
-  if (region !== 'pb') return null
-  // In ordinary PB strings close at EOL. A non-declaration only needs the lexer
-  // when it might change the state carried into the next line.
-  if (!state.native && !state.quote && !state.blockComment && !line.includes('/*') && !testLead.test(line.trimStart())) return null
-  const tokens = embeddedLine(line, state)
-  if (state.native) return null
-  const code = tokens.map(t => t.type === 'cmt' ? ' ' : t.text).join('').trim()
-  return testLead.test(code) ? code : null
-}
-export function markdownTestCollector() {
-  const blocks = []
-  let block, routine, section = ''
-  function accept(code, n) {
-    if (code === true) {
-      block = { index: blocks.length + 1, line: n, cases: [] }; blocks.push(block)
-      routine = null; section = ''; return
-    }
-    if (section) { if (section.test(code)) section = ''; return }
-    if (/^(?:forward|type)\s+prototypes$/i.test(code)) { section = /^end\s+prototypes$/i; return }
-    if (/^@[\w]+\.sr\w\..*;$/i.test(code)) { section = /^@(?:[\w]+\.sr\w\.)?end\s/i; return }
-    const signature = /^(?:(?:public|private|protected|global|local)\s+)?(subroutine|function)\s+(?:\w+\s+)?(\w+)\s*\([^)]*\)\s*;?$/i.exec(code)
-    if (signature) routine = { kind: signature[1].toLowerCase(), name: signature[2], line: n }
-    else if (routine && /^end\s+(subroutine|function)\s*;?$/i.exec(code)?.[1].toLowerCase() === routine.kind) {
-      if (/^test_/i.test(routine.name)) block.cases.push({ name: routine.name, line: routine.line })
-      routine = null
-    }
-  }
-  function finish() {
-    // The native --filter is a substring match. Never label a prefix collision a single-case run.
-    for (const { cases } of blocks) {
-      const names = cases.map(c => c.name.toLowerCase()).sort()
-      const ambiguous = new Set(names.filter((name, i) => names[i + 1]?.startsWith(name)))
-      for (const c of cases) if (ambiguous.has(c.name.toLowerCase())) c.ambiguous = true
-    }
-    return blocks
-  }
-  return { accept, finish }
-}
-export function markdownTestBlocks(source) {
-  const state = {}, collector = markdownTestCollector()
-  let n = 0
-  for (const line of source.split('\n')) {
-    n++; const event = markdownTestEvent(line, state)
-    if (event !== null) collector.accept(event, n)
-  }
-  return collector.finish()
 }
 
 /** Markdown: fences, headings, quotes, list bullets and inline emphasis. */
@@ -624,7 +513,9 @@ function scanMarkdown(source, state = {}) {
     if (region === 'open' || region === 'close') {
       builder.text('kw', line)
     } else if (region === 'pb') {
-      for (const token of embeddedLine(line, state)) builder.text(token.type, token.text)
+      const tokens = vscodeExtensions.getSnapshot()?.language.embeddedLine(line, state)
+      if (tokens) for (const token of tokens) builder.text(token.type, token.text)
+      else builder.text('str', line)
     } else if (region === 'other') {
       builder.text('str', line)
     } else if (/^\s*#{1,6}\s/u.test(line)) {
@@ -657,6 +548,7 @@ function scanMarkdown(source, state = {}) {
 const markupScanners = { json: scanJson, css: scanCss, html: scanMarkup, xml: scanMarkup, markdown: scanMarkdown }
 
 function scanKnown(text, language, state) {
+  if (language === 'powerbuilder' && vscodeExtensions.getSnapshot()) return scanCode(text, vscodeExtensions.getSnapshot().language.spec, undefined, state)
   if (Object.hasOwn(CODE_SPECS, language)) return scanCode(text, CODE_SPECS[language], undefined, state)
   if (Object.hasOwn(markupScanners, language)) return markupScanners[language](text, state)
   return null
@@ -678,8 +570,8 @@ export function createHighlighter() {
   return (source, language) => {
     const text = String(source ?? '')
     if (previous?.language === language && previous.text === text) return previous.result
-    if (language === 'powerbuilder') {
-      const pass = powerScriptPass(previous?.pbRows), state = {}
+    if (language === 'powerbuilder' && vscodeExtensions.getSnapshot()) {
+      const pass = vscodeExtensions.getSnapshot().language.powerScriptPass(previous?.pbRows), state = {}
       const result = { lines: text.split('\n').map(line => pass.scan(line, state)), plain: false }
       previous = { text, language, result, pbRows: pass.rows }
       return result

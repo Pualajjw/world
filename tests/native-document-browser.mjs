@@ -40,6 +40,8 @@ for (const [name, rows] of [['预算', [['中文表格', '金额'], ['研发', 1
 }
 const files = new Map([['a.pdf', pdf], ['b.pdf', pdf], ['budget.xls', xlsx.write(workbook, { type: 'buffer', bookType: 'xls' })],
   ['budget.xlsx', new Uint8Array(await modern.xlsx.writeBuffer())], ['broken.pdf', new TextEncoder().encode('broken PDF')]])
+files.set('open #1.png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=', 'base64'))
+files.set('outside.png', files.get('open #1.png'))
 const officePdfs = new Map()
 if (process.env.WORLD_DOCUMENT_REAL_OFFICE === '1') {
   const kitRequire = createRequire(join(host, 'packages/document/office-to-pdf/package.json'))
@@ -107,6 +109,28 @@ try {
     for (let index = 0; index < pixels.length; index += 4) if (pixels[index + 3] && (pixels[index] < 220 || pixels[index + 1] < 220 || pixels[index + 2] < 220)) return true
     return false
   }))
+  await file('denied.png').click()
+  await page.getByText('禁止读取测试文件', {exact:true}).first().waitFor()
+  assert.equal(await preview().count(), 0, 'do not route permission errors to a preview')
+  await file('outside.png').click()
+  await page.waitForFunction(() => [...document.querySelectorAll('[data-world-document="/workspace/outside.png"] img')].some(im => im.naturalWidth === 1))
+  assert.equal(await page.getByText('文件不是有效的 UTF-8 或 GBK 文本。', {exact:true}).count(), 0)
+  assert.equal((await page.evaluate(() => window.__worldNativeDocuments.open('outside.png', true))).preview, true)
+  await page.getByRole('button', {name:'关闭标签 outside.png', exact:true}).click()
+  assert.equal((await page.evaluate(() => window.__worldNativeDocuments.open('packet.bin'))).preview, true)
+  await preview().locator('[data-textpreview-state="unsupported"]').waitFor()
+  await page.getByRole('button', {name:'关闭标签 packet.bin', exact:true}).click()
+  assert.equal(calls.some(c => c.args[1] === '/workspace/denied.png'), false)
+  await file('demo.exe.pbd').click()
+  await file('资源').click()
+  await file('open #1.png').click()
+  await page.waitForFunction(() => [...document.querySelectorAll('.world-vscode-document img')].some(im => im.naturalWidth === 1))
+  assert.ok(calls.some(c => c.method === 'bytes' && c.args[1] === '/workspace/demo.exe.pbd/open #1.png'))
+  await file('unknown.bin').click()
+  await preview().locator('[data-textpreview-state="unsupported"]').waitFor()
+  assert.equal(await page.evaluate(() => window.__worldNativeDocuments.calls.some(c => c.method === 'world-vscode-source/open' && c.payload.path.includes('demo.exe.pbd/'))), false)
+  await page.getByRole('button', {name:'关闭标签 unknown.bin', exact:true}).click()
+  console.log('EXE resources: group, DSH image renderer and native unsupported state passed')
   await file('a.pdf').dblclick()
   await preview().locator('canvas').first().waitFor()
   await painted()
@@ -177,6 +201,6 @@ try {
   assert.equal(calls.some(call => call.method === 'text'), false, 'binary documents never enter the native text reader')
   assert.equal(await page.evaluate(() => window.__worldNativeDocuments.calls.some(call => call.method === 'world-vscode-source/open' && /\.(pdf|docx?|xlsx?|pptx?)$/u.test(call.payload.path))), false)
   assert.deepEqual(errors, [])
-  await page.evaluate(() => window.__worldNativeDocuments.dispose())
   console.log('Native document browser passed:', JSON.stringify({ pdfGeometry, phoneGeometry, nativeReads: calls.map(call => [call.method, call.args[1]]), shots }))
+  await page.evaluate(() => window.__worldNativeDocuments.dispose())
 } finally { await browser.close() }

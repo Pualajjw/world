@@ -78,7 +78,7 @@ export async function checkProcesses(browser, bundleText, shotsDir) {
       height: node.getBoundingClientRect().height, rowHeight: node.querySelector('tbody tr').getBoundingClientRect().height,
       buttonHeight: node.querySelector('.world-processes-toolbar button').getBoundingClientRect().height,
       fontSize: getComputedStyle(node.querySelector('.world-processes')).fontSize }))
-    assert.deepEqual(geometry, { width: 1024, height: 640, rowHeight: 36, buttonHeight: 36, fontSize: '13px' })
+    assert.deepEqual(geometry, { width: 1024, height: 640, rowHeight: 36, buttonHeight: 24, fontSize: '13px' })
     assert.equal(await win.locator('.world-processes').evaluate(node => getComputedStyle(node).backgroundColor), 'rgb(255, 255, 255)')
     await win.getByRole('button', { name: '暂停刷新', exact: true }).click()
     const beforePause = calls.filter(call => call.operation === 'snapshot').length

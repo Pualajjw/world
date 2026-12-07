@@ -52,6 +52,14 @@ try {
   await launch(); await windows.first().getByRole('button', { name: 'README.md', exact: true }).waitFor()
   const explorer = windows.first().locator('.world-vscode-explorer-list')
   const button = name => explorer.getByRole('button', { name, exact: true })
+  await button('README.md').click({ button:'right' })
+  const menu = windows.first().getByRole('menu')
+  assert.ok(await menu.getByRole('menuitem',{name:'复制',exact:true}).isDisabled())
+  assert.ok(await menu.getByRole('menuitem',{name:'在文件管理器中显示'}).isDisabled())
+  const dl = page.waitForEvent('download'); await menu.getByRole('menuitem',{name:'下载文件'}).click()
+  const item = await dl; assert.equal(item.suggestedFilename(),'README.md')
+  const {readFile}=await import('node:fs/promises'); assert.deepEqual(await readFile(await item.path()),Buffer.from([0,255,17]))
+  assert.equal(await page.evaluate(()=>window.__worldTesting.calls.some(c=>c.method==='world-vscode-source/prepare-file-action')),false)
   const note = text => explorer.getByRole('status').filter({ hasText: text })
   const count = name => counts.get(`${rootPath}/${name}`) || 0
   const untilRequested = async name => {
@@ -102,13 +110,48 @@ try {
   const requested = (method, path) => page.waitForFunction(({method, root, path}) => window.__worldTesting.calls.some(call =>
     call.method === `world-vscode-source/${method}` && call.payload.root === root && call.payload.path === path), { method, root: extra, path })
   await requested('list', extra + '/docs'); await requested('open', extraFile); await requested('save', extraFile)
+  const categories = win.getByRole('region', { name: '文件归类' })
+  const categoryButton = name => categories.getByRole('button', { name, exact: true })
+  await categoryButton('新建分类目录').click()
+  const nameInput = categories.getByRole('textbox', { name: '分类目录名' })
+  await nameInput.fill('跨目录'); await nameInput.press('Enter')
+  const primaryFile = rootPath + '/src/file-2.js'
+  for (const path of [primaryFile, extraFile]) {
+    await win.getByRole('tab').and(win.getByTitle(path, { exact: true })).dragTo(categoryButton('跨目录'))
+    await categories.getByTitle(path, { exact: true }).waitFor()
+  }
   const stored = ['dsh.world', 'desktop-session', 'v1'].join('.')
   await page.waitForFunction(({stored, extraFile}) => JSON.parse(localStorage.getItem(stored))?.windows.some(w =>
     w.fileSession?.active === extraFile && w.fileSession.files.length === 2), {stored, extraFile})
+  // Two identical relative names must retain their owning root through click and Replace All.
+  await page.evaluate(({root,extra})=>{window.__worldContentSearch=async ({query,folders})=>{
+    if (!folders?.includes(extra)) throw Error('additional root not requested')
+    const files=[root,extra].map(root=>({root,path:'same.js',matches:[{line:1,column:0,text:query,ranges:[[0,query.length]]}]}))
+    return {ok:true,value:{query,files,total:2,fileCount:2}}
+  }},{root:rootPath,extra})
+  await win.getByRole('button',{name:'搜索',exact:true}).click()
+  await win.getByRole('textbox',{name:'搜索工作区中的文本'}).fill('needle')
+  const found=win.locator('.world-vscode-search-file').filter({hasText:extra})
+  await found.locator('.world-vscode-search-hit').click(); await requested('open',extra+'/same.js')
+  await win.getByRole('button',{name:'切换替换',exact:true}).click()
+  await win.getByRole('textbox',{name:'替换为',exact:true}).fill('new')
+  await win.getByRole('button',{name:'全部替换',exact:true}).click()
+  await page.locator('[data-world-confirm] [data-role="confirm"]').click()
+  await win.locator('.world-vscode-search-notice').filter({hasText:'已替换 2 处'}).waitFor()
+  assert.deepEqual(await page.evaluate(()=>window.__worldTesting.calls.filter(c=>c.method==='world-vscode-search/replace').map(c=>[c.payload.root,c.payload.paths])),[[rootPath,['same.js']],[extra,['same.js']]])
+  await win.locator('.world-vscode-tab').filter({has:page.getByText('same.js',{exact:true})}).click({button:'middle'})
+  await win.getByRole('button',{name:'资源管理器',exact:true}).click()
+  await page.waitForFunction(({stored,extraFile})=>JSON.parse(localStorage.getItem(stored))?.windows.some(w=>w.fileSession?.active===extraFile && w.fileSession.files.length===2),{stored,extraFile})
   await page.reload(); await page.addScriptTag({ content: bundle.outputFiles[0].text })
   await editor.waitFor(); await requested('open', extraFile); await button('docs').waitFor()
   assert.deepEqual(await roots(), ['Demo', 'Shared'])
   assert.deepEqual(await win.locator('.world-vscode-tab-name').allTextContents(), ['file-2.js', 'file-2.js'])
+  await categoryButton('文件归类').click(); await categoryButton('跨目录').click()
+  assert.equal(await categoryButton('file-2.js').count(), 2)
+  await categories.getByTitle(primaryFile, { exact: true }).click()
+  await win.locator('.world-vscode-tab.active').and(win.getByTitle(primaryFile, { exact: true })).waitFor()
+  await categories.getByTitle(extraFile, { exact: true }).click()
+  await win.locator('.world-vscode-tab.active').and(win.getByTitle(extraFile, { exact: true })).waitFor()
   console.log('Multi-root: preserved expanded tree and draft, deduplicated Windows aliases, listed/opened/saved in the owning root and restored both file tabs.')
   await launch(); await page.waitForFunction(() => document.querySelectorAll('.world-vscode-window').length === 2)
   assert.equal(await windows.nth(1).locator('.world-vscode-status-root').textContent(), '◆ 打开文件夹')

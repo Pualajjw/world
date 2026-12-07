@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  addTab, closestPaneEdge, groupById, groupsOf, makeGroup, moveTabToGroup, paneBounds, paneIds,
+  addTab, closestPaneEdge, groupById, groupsOf, makeGroup, movePane, moveTabToGroup, paneBounds, paneIds,
   paneRatioLimit, removeGroup, removeTab, setGroupActive, setPaneRatio, splitBounds, splitWithTab, tabGroupOf,
   visibleTabs,
 } from '../vscode-layout.js'
@@ -146,4 +146,16 @@ test('drop direction follows the nearest normalized edge', () => {
   for (const [x, y, expected] of [[110, 400, 'left'], [890, 400, 'right'], [500, 205, 'top'], [500, 595, 'bottom']]) {
     assert.equal(closestPaneEdge(rect, x, y), expected)
   }
+})
+
+test('moving a pane preserves leaf identity and untouched branches, ignores invalid targets', () => {
+  const root = tree(), tabs = makeGroup('multi', ['code', 'events'], 'events')
+  const layout = { axis:'row', ratio:.7, children:[tabs, root] }
+  const moved = movePane(layout, 'multi', 'g3', 'top')
+  assert.deepEqual(paneIds(moved), ['g1','g2','multi','g3'])
+  assert.equal(moved.ratio, root.ratio)
+  assert.equal(groupById(moved, 'multi'), tabs)
+  assert.equal(moved.children[0], root.children[0])
+  assert.equal(movePane(layout, 'multi', 'multi', 'left'), layout)
+  assert.equal(movePane(layout, 'multi', 'missing', 'top'), layout)
 })

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { createDesktopBridge } from '../desktop-bridge.js'
+import { createSessionTranscript } from '../session-transcript.js'
 import { createHerMessage } from '../her-message.js'
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -35,6 +36,14 @@ try {
   await page.setContent(html)
   await page.exposeBinding('__worldDesktopCall', (_page, operation, payload) => bridge.call(operation, payload))
   await page.exposeBinding('__worldHerMessage', (_page, operation, payload) => service.call(operation, payload))
+  if (process.env.WORLD_PACKAGES_INSTALLED) {
+    await page.evaluate(() => {
+      window.__worldBuiltModules = new Map()
+      window.__ModuleLoader__ = { load: mod => window.__worldBuiltModules.set(mod.id, mod) }
+    })
+    for (const pkg of ['dsh-world', 'dsh-world-vscode-pb'])
+      await page.addScriptTag({content:readFileSync(join(process.env.WORLD_PACKAGES_INSTALLED,pkg,'client.js'),'utf8')})
+  }
   await page.addScriptTag({ content: bundle.outputFiles[0].text })
   await page.waitForFunction(() => document.body.dataset.worldWindow === 'closed')
   await page.getByRole('button', { name: '开始', exact: true }).click()
@@ -86,6 +95,7 @@ try {
     snapshot.view.selectionEndLine, snapshot.view.selectionEndColumn], [1, 7, 1, 7, 1, 12])
   assert.equal(snapshot.view.cursorLineText, undefined, '有选区时不额外发送未选中的行内容')
   assert.equal(snapshot.view.path, '/workspace/src/main.js')
+  assert.equal(snapshot.view.folder, '/workspace', '引用带上窗口的工作文件夹，设计器里的库内相对路径才有落脚点')
   assert.equal((await service.read({ reference: snapshot.reference, windowId: snapshot.active }, 'fixed')).text, 'value')
   const activity = messages => bridge.setActivity({ sessionId: 'fixed', messages, phase: 'responding' })
   activity([{ role: 'assistant', text: '不相关的回复', requestId: 'different' }])
@@ -98,6 +108,18 @@ try {
   await replyButton.click()
   await card.getByText('这是一个变量名。').waitFor()
   assert.equal(await taskbar.evaluate(node => document.activeElement === node), true)
+  // The open card replaces the dispatch receipt; a second report while closed marks it unread again.
+  const transcript = createSessionTranscript(), requestId = prompts[0].requestId
+  const report = (id, text) => {
+    transcript.event({type:'user/message',data:{id,source:{kind:'world-secretary-report',taskbarRequestId:requestId},content:[{type:'text',text}]}})
+    activity(transcript.snapshot().messages)
+  }
+  report('job-a', '秘书已完成检查')
+  await card.getByText('秘书已完成检查').waitFor()
+  await card.getByRole('button', {name:'关闭答复'}).click()
+  report('job-b', '秘书已完成验证')
+  await page.getByRole('button', { name:'查看她的新回复' }).waitFor()
+  await replyButton.click(); await card.getByText('秘书已完成验证').waitFor()
   activity([{ role: 'assistant', text: '## 结论\n\n- **变量** `value`\n\n```js\nconst value = 1\n```\n<img src=x onerror=bad()> [不安全](javascript:bad)', requestId: prompts[0].requestId }])
   await card.getByRole('heading', { name: '结论' }).waitFor()
   assert.equal(await card.locator('li strong').innerText(), '变量')
@@ -152,8 +174,36 @@ try {
   assert.equal(await followup.inputValue(), '留在原会话的草稿')
   await expand()
   assert.equal(await page.locator('[data-world-plugin="world-conversation:fixed"]').count(), 1)
+  const picker = conversation.getByRole('combobox', { name: '切换助手或秘书会话' })
+  assert.equal(await picker.inputValue(), 'fixed')
+  assert.equal(await picker.locator('option:disabled').textContent(), '暂无秘书会话')
+  await page.evaluate(() => {
+    const { sessionRows, publishSessions, conversation } = window.__worldTesting
+    for (const [id, parentId, title, running] of [
+      ['secretary', 'fixed', '执行秘书 · 查调用', true], ['old-task', 'fixed', '执行秘书 · 旧任务', false],
+      ['other-task', 'someone-else', '执行秘书 · 查调用', true], ['unrelated-child', 'fixed', '普通子会话', false],
+    ]) sessionRows[id] = { id, parentId, title, running, updatedAt: running ? 2 : 1, cwd: '/another-project' }
+    publishSessions()
+    conversation.setMessages('secretary', [{ id: 'progress', role: 'assistant', text: '正在核对调用处' }])
+  })
+  assert.deepEqual(await picker.locator('optgroup option').allTextContents(), ['执行秘书 · 查调用（运行中）', '执行秘书 · 旧任务'])
+  await picker.selectOption('secretary')
+  await conversation.getByText('assistant: 正在核对调用处').waitFor()
+  assert.equal(await conversation.locator('textarea:visible').count(), 0)
+  await page.screenshot({ path: join(shots, 'taskbar-secretary.png') })
+  await conversation.getByRole('button', { name: '新建会话' }).click()
+  const newComposer = conversation.locator('[data-fixture-composer="session-2"] textarea')
+  await newComposer.waitFor()
+  assert.deepEqual(await page.evaluate(() => window.__worldTesting.sessionCreates), [{ id: 'session-2', workspaceId: 'ws-main' }])
+  await newComposer.fill('只发给新会话'); await newComposer.press('Enter')
+  assert.deepEqual(await page.evaluate(() => window.__worldTesting.conversation.sent.at(-1)), { sessionId: 'session-2', text: '只发给新会话' })
+  await expand()
+  assert.equal(await followup.inputValue(), '留在原会话的草稿')
+  assert.equal(await picker.inputValue(), 'fixed')
+  await picker.selectOption('session-2')
+  await conversation.getByText('user: 只发给新会话').waitFor()
   await conversation.getByRole('button', { name: '关闭' }).click()
-  await page.waitForFunction(() => window.__worldTesting.conversation.retainCount('fixed') === 0)
+  await page.waitForFunction(() => ['fixed', 'secretary', 'session-2'].every(id => window.__worldTesting.conversation.retainCount(id) === 0))
   assert.deepEqual(await page.evaluate(() => window.__worldTesting.conversation.conflicts), [])
   await input.focus()
   await page.mouse.click(...await atColumn(row, 3))
@@ -161,6 +211,7 @@ try {
   await page.waitForFunction(() => window.__worldTesting.calls.filter(call => call.method === 'world-her-message/insert').length === 2)
   const second = await page.evaluate(() => window.__worldTesting.calls.filter(call => call.method === 'world-her-message/insert').at(-1).payload.context)
   assert.equal(second.view.kind, '可见代码'); assert.equal(second.view.column, 4); assert.match(second.view.text, /const value/)
+  assert.equal(second.view.folder, '/workspace')
   await input.focus()
   assert.equal(second.view.cursorLineText, 'const value = 1'); assert.equal(second.view.selectionStartLine, undefined)
   await input.selectText()
@@ -242,6 +293,74 @@ try {
   const scrolled = JSON.parse(prompts.at(-1).content[1].text.split('\n').slice(1).join('\n')).view
   assert.deepEqual([scrolled.kind, scrolled.line, scrolled.column, scrolled.cursorLineText], ['可见代码', 2, 6, 'line 1 xxxxxx'])
   assert.ok(scrolled.from > 2); assert.match(scrolled.text, /line \d+ xxxxxx/)
+  // Quoting a large CodeMirror selection after switching tabs must keep the real
+  // end line while inserting only the existing 20,000-character preview.
+  await editor.locator('.world-vscode-large .cm-content').press('Control+a')
+  await editor.getByRole('button', {name:'打开对话'}).click()
+  await bar.getByRole('button', {name:'+ 选区'}).click()
+  const prefix = Array.from({length:1500}, (_,i) => `line ${i} xxxxxx`).join('\n').slice(0,20000)
+  assert.equal(prefix.length,20000)
+  const largeQuote = await draft.inputValue()
+  assert.match(largeQuote,/big\.txt 第 1-50000 行/)
+  assert.ok(largeQuote.includes(prefix + '\n…（已截断，完整内容见文件）\n```'))
+  // The ticket still refers to big.txt even though the chat tab now owns focus.
+  const answerToLast = text => activity([{ role:'assistant', text, requestId:prompts.at(-1).requestId }])
+  answerToLast('第 120 行，另见 `src/main.js:1:8` 和 w_main.srw:7:4。')
+  const originalKey = await editor.getAttribute('data-world-vscode-key')
+  await page.locator('[data-world-icon-id="vscode"]').dblclick()
+  const other = page.locator(`.world-vscode-window[data-world-vscode-key]:not([data-world-vscode-key="${originalKey}"])`)
+  await other.waitFor()
+  await replyButton.click()
+  await card.getByRole('link', {name:'src/main.js:1:8'}).click()
+  await page.waitForFunction(() => document.activeElement?.selectionStart === 7 && document.activeElement.value.startsWith('const value'))
+  assert.equal(await page.evaluate(() => document.activeElement.closest('[data-world-vscode-key]').dataset.worldVscodeKey), originalKey)
+  await other.getByRole('button',{name:'关闭 Visual Studio Code'}).evaluate(button => button.click())
+  await replyButton.click()
+  await card.getByRole('link', {name:'第 120 行'}).press('Enter')
+  const waitCm = (selector, position) => page.waitForFunction(({selector,position:[line,column]}) => {
+    const el = document.querySelector(selector)
+    if (!el?.cmView) return false
+    const view = el.cmView.rootView.view, head = view.state.selection.main.head, row = view.state.doc.lineAt(head)
+    return el === document.activeElement && row.number === line && head - row.from + 1 === column
+  }, {selector,position})
+  await waitCm('.world-vscode-large .cm-content', [120,1])
+  await editor.getByRole('button',{name:'关闭 Visual Studio Code'}).click()
+  await editor.waitFor({state:'detached'})
+  await replyButton.click()
+  await card.getByRole('button',{name:'回到代码'}).click()
+  await waitCm('.world-vscode-large .cm-content', [2,6])
+  assert.notEqual(await editor.getAttribute('data-world-vscode-key'),originalKey)
+
+  const pbSource = 'global type w_main from window\nend type\nevent open;\ninteger value\nvalue = 42\nend event\nevent close;\nreturn\nend event'
+  await page.evaluate(source => {
+    window.__worldRootsCall = op => op === 'objects'
+      ? { libraries:[['main.pbl',['w_main.srw']]], skipped:[] } : { projects:[], tools:[] }
+    window.__worldSourceOpen = async ({path}) => ({ok:true,value:{path, source, version:'v1', eol:'LF'}})
+  }, pbSource)
+  await replyButton.click()
+  await card.getByRole('link',{name:'w_main.srw:7:4'}).click()
+  const pbInput = page.getByRole('textbox',{name:'编辑 w_main.srw',exact:true})
+  await pbInput.waitFor()
+  const offset = pbSource.indexOf('event close;') + 3
+  await page.waitForFunction(offset => document.activeElement.selectionStart === offset,offset)
+  assert.ok((await page.evaluate(() => window.__worldTesting.calls)).some(c => c.method === 'world-vscode-source/open' && c.payload.path === '/workspace/main.pbl/w_main.srw'))
+  await editor.getByRole('button',{name:'设计视图',exact:true}).click()
+  await editor.locator('.world-srw-panes .world-vscode-tab-name').filter({hasText:/^open$/}).click()
+  const pickerMember = editor.getByLabel('事件或函数')
+  await pickerMember.selectOption(await pickerMember.locator('option').filter({hasText:'close'}).getAttribute('value'))
+  const closeBody = editor.getByRole('textbox',{name:'编辑 w_main.close'})
+  await closeBody.press('Control+Home')
+  await closeBody.press('ArrowRight')
+  await taskbar.click(); await taskbar.fill('这个事件呢？'); await taskbar.press('Enter')
+  await page.locator('.world-her-message[data-world-her-message="ready"]').waitFor()
+  const quotedEvent = JSON.parse(prompts.at(-1).content[1].text.split('\n').slice(1).join('\n')).view
+  assert.deepEqual([quotedEvent.path, quotedEvent.line, quotedEvent.column], ['/workspace/main.pbl/w_main.srw',1,2])
+  answerToLast('第 1 行')
+  await editor.getByRole('button',{name:'关闭 Visual Studio Code'}).click()
+  await editor.waitFor({state:'detached'})
+  await replyButton.click()
+  await card.getByRole('button',{name:'回到代码'}).click()
+  await waitCm('[aria-label="编辑 w_main.close"].cm-content', [1,2])
   assert.deepEqual(errors, [])
   console.log(JSON.stringify({ result: 'passed', replyButton: [buttonRect.width, buttonRect.height], gap, quoted: quoted.length, shots }))
 } finally {

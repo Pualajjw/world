@@ -136,7 +136,35 @@ try {
     ['Layout', 'open', 'Event List', 'Function List', 'Variables', 'Properties', 'Control List', 'Non-Visual Object List'])
   await grp.getByRole('tab', { name: 'Layout' }).click()
   await page.waitForFunction(() => document.querySelector('[data-srw-object="cb_1"]')?.textContent === '外部修改后', null, { timeout: 4000 })
+  // A taskbar conversation can have focus while the Layout is still on screen.
+  await page.getByRole('button', { name: '开始', exact: true }).click()
+  await page.locator('[data-world-app-card="terminal"] .world-app-open').click()
+  assert.ok(!(await editor.evaluate(el => el.classList.contains('is-active'))))
+  await page.evaluate(source => {
+    const open = window.__worldSourceOpen
+    let first = true
+    window.__worldSourceOpen = async payload => {
+      const reply = await open(payload)
+      if (first && payload.path.endsWith('w_dk.srw')) {
+        first = false
+        return { ...reply, value: { ...reply.value, version: 'unstable-read' } }
+      }
+      return reply
+    }
+    window.__touch('w_dk.srw', source + '\ntype cb_external from commandbutton within w_dk\ninteger width = 300\ninteger height = 100\nstring text = "新增按钮"\nend type\n')
+  }, card)
+  await page.waitForFunction(() => document.querySelector('[data-srw-object="cb_external"]')?.textContent === '新增按钮', null, { timeout: 12000 })
+  assert.ok(!(await editor.evaluate(el => el.classList.contains('is-active'))), 'refresh must not take focus')
   await editor.screenshot({ path: join(shots, 'design-refresh.png') })
+  // Leave a real painter draft, then change the backing object again.
+  await page.locator('.world-terminal-window').getByRole('button', { name: '关闭', exact: true }).click()
+  await grp.locator('[data-srw-object="cb_1"]').dblclick()
+  const script = grp.locator('[data-srw-view=script] .cm-content')
+  await script.press('Control+End'); await script.press('Enter'); await page.keyboard.insertText('// local painter draft')
+  await page.evaluate(source => window.__touch('w_dk.srw', source), card)
+  await editor.locator('.world-vscode-status-stale').waitFor({ timeout: 8000 })
+  assert.match(await script.innerText(), /local painter draft/)
+
   assert.deepEqual(errors, [])
   console.log(JSON.stringify({ result: 'passed', shots }))
 } finally {

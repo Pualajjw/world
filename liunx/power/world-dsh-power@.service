@@ -1,0 +1,15 @@
+[Unit]
+Description=Handle one local DSH lifecycle request
+
+[Service]
+EnvironmentFile=/etc/world-dsh-power.conf
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/world-dsh-power.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=8s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX

@@ -6,6 +6,8 @@ import { publishWorldIndex } from './package-index.mjs'
 
 const root = import.meta.dirname
 const output = resolve(root, 'dist')
+// client.js embeds package.json.version: never ship a bundle from the previous release.
+await import('./build-client.mjs')
 await packagePlugin(root, { output, platform: 'universal' })
 
 // dist 只留最新一版 tgz：安装只认 tgz，旧包都能从源码重建，留着只是白占空间。

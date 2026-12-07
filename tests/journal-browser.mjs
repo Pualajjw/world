@@ -86,7 +86,7 @@ export async function checkJournal(browser, bundleText, root) {
       inputHeight: node.querySelector('[aria-label="日记标题"]').getBoundingClientRect().height,
       font: getComputedStyle(node.querySelector('.world-journal')).fontSize, lineHeight: getComputedStyle(node.querySelector('.world-journal')).lineHeight }))
     assert.equal(geometry.width, 1024); assert.equal(geometry.height, 640); assert.equal(geometry.listWidth, 240)
-    assert.ok(geometry.rowHeight >= 64); assert.equal(geometry.buttonHeight, 32); assert.equal(geometry.inputHeight, 32)
+    assert.ok(geometry.rowHeight >= 64); assert.equal(geometry.buttonHeight, 24); assert.equal(geometry.inputHeight, 32)
     assert.equal(geometry.font, '13px'); assert.equal(geometry.lineHeight, '20px')
     const colors = []
     for (const dark of [false, true, false]) {

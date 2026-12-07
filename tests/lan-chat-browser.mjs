@@ -1,13 +1,65 @@
 import assert from 'node:assert/strict'
-import { mkdir, readFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { createLanChatServer } from '../lan-chat/server.mjs'
+import { freeUdpPort } from './chat-fixture.js'
+
+/** Real loopback service inside a cross-site desktop frame, not a mocked /api/state. */
+export async function checkLanChatSidebar(browser) {
+  const probe = createServer()
+  await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve))
+  const port = probe.address().port
+  await new Promise(resolve => probe.close(resolve))
+  const home = await mkdtemp(join(tmpdir(), 'world-chat-sidebar-'))
+  const previousHome = process.env.DSH_HOME
+  const service = createLanChatServer({ home, port, discoveryPort: await freeUdpPort() })
+  const page = await browser.newPage()
+  try {
+    process.env.DSH_HOME = home
+    await mkdir(join(home, 'lan-chat'))
+    await writeFile(join(home, 'lan-chat/state.json'), JSON.stringify({
+      conversations: [{ id: 'saved', kind: 'group', name: '已有群聊' }],
+    }))
+    const info = await service.start()
+    const desktop = join(home, 'desktop.html')
+    await writeFile(desktop, '<!doctype html><iframe style="width:100%;height:90vh"></iframe>')
+    await page.goto(pathToFileURL(desktop).href)
+    const [state, events] = await Promise.all([
+      page.waitForResponse(r => new URL(r.url()).pathname === '/api/state'),
+      page.waitForResponse(r => new URL(r.url()).pathname === '/api/events'),
+      page.locator('iframe').evaluate((frame, url) => { frame.src = url }, info.url),
+    ])
+    assert.equal(state.status(), 200, 'embedded owner can load conversations')
+    assert.equal(events.status(), 200, 'embedded owner can subscribe to live updates')
+    const sidebar = page.frameLocator('iframe').locator('#lcList')
+    await sidebar.getByText('局域网大厅', { exact: true }).waitFor()
+    await sidebar.getByText('已有群聊', { exact: true }).waitFor()
+
+    // A change made outside the frame must reach the sidebar through authenticated SSE.
+    const sent = await fetch(new URL('/api/send', info.url), { method: 'POST',
+      headers: { cookie: info.cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ conversationId: 'saved', text: '实时更新' }) })
+    assert.equal(sent.status, 200)
+    await sidebar.locator('[data-conv="saved"] .lc-row-sub').getByText('我: 实时更新', { exact: true }).waitFor()
+    const direct = await page.goto(new URL('/api/state', info.url).href)
+    assert.equal(direct.status(), 401, 'the embedded session is not a standalone login')
+  } finally {
+    await page.close(); await service.stop()
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    await rm(home, { recursive: true, force: true })
+  }
+}
 
 /** Exercise the shared composer through both the live page and shipped prototype. */
 export async function checkLanChatInput(browser, root) {
   const assets = new Map(await Promise.all(['app.html', 'app.css', 'app.js', 'markdown.js'].map(async name => [
     `/${name}`, await readFile(join(root, 'lan-chat', name), 'utf8'),
   ])))
+  assets.set('/buttons.css', await readFile(join(root, 'buttons.css'), 'utf8'))
   const shots = process.env.WORLD_CHAT_SHOTS_DIR
   if (shots) await mkdir(shots, { recursive: true })
 
