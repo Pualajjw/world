@@ -110,7 +110,7 @@ const GutterDiffRows = /* @__PURE__ */ React.memo(function GutterDiffRows({ chan
   return h('div', { className: 'world-vscode-diff-rows' },
     gutterDiffBlock(change.before, change.oldLine, 'del', '−'), gutterDiffBlock(change.after, change.newLine, 'add', '+'))
 })
-export function GutterDiffDialog({ baseline, details: { change, trigger }, onClose }) {
+export function GutterDiffDialog({ baseline, baselineLabel = '工程临时基线', details: { change, trigger }, onClose }) {
   const close = React.useRef(null), body = React.useRef(null)
   React.useLayoutEffect(() => {
     body.current.focus({ preventScroll: true })
@@ -125,7 +125,7 @@ export function GutterDiffDialog({ baseline, details: { change, trigger }, onClo
     } },
     h('section', { className: 'world-vscode-picker-card', role: 'dialog', 'aria-modal': true, 'aria-label': '此处差异' },
       h('header', { className: 'world-vscode-picker-head' },
-        h('span', { className: 'world-vscode-picker-title' }, `${changeTitle(change)} · ${baseline ? '工程临时基线' : '暂存区'} → 当前编辑内容`),
+        h('span', { className: 'world-vscode-picker-title' }, `${changeTitle(change)} · ${baseline ? baselineLabel : '暂存区'} → 当前编辑内容`),
         h('button', { type: 'button', className: 'world-vscode-picker-close', ref: close, 'aria-label': '关闭差异', onClick: onClose }, '×')),
       h('div', { className: 'world-vscode-diff-scroll', ref: body, tabIndex: 0, role: 'region', 'aria-label': '更改内容' },
         h(GutterDiffRows, { change }))))

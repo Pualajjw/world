@@ -2,7 +2,6 @@ import {copyFile,link,lstat,mkdir,mkdtemp,open,readdir,realpath,rename,rm,writeF
 import {basename,dirname,extname,join,relative,resolve} from 'node:path'
 import {openLibrary} from '../vendor/pbl-reader.js'
 import bodies from './draft-bodies.json' with {type:'json'}
-import {pbPythonRuntime} from './pb-actions.js'
 
 const missing = e => e.code==='ENOENT'
 const nameRE=/^[a-z_\u4e00-\u9fff][a-z0-9_\u4e00-\u9fff]{0,39}$/i
@@ -69,7 +68,7 @@ export async function editDraft(op,project,payload,exe,execute,signal) {
   const temp=await mkdtemp(join(dir,'.compile-')), staged=join(temp,'draft.pbl')
   try {
     let result
-    if(create) result=await execute([pbPythonRuntime(),'-I','-B',join(import.meta.dirname,'pb-empty-library.py'),String(project.pbVersion)],temp)
+    if(create) result=await execute([exe,'pbl','create',staged,'--pb-version',String(project.pbVersion)],temp)
     else {
       await copyFile(path,staged)
       const src=join(temp,objectFile)

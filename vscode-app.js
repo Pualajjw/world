@@ -1555,9 +1555,9 @@ function SplitSource({ tab, readIndex, onShowChange, onFold, testRows, runTest, 
 
 export function VscodeWindow({ toolHistory, replaySearch, onRunViewer,
   session, remote, rpc, rect, rootPath: rootProp, extraRoots = EMPTY_FILES, windowKey, zIndex = 5, isActive = true,
-  pinned = false, onTogglePin, desktopOpeningProject,
+  pinned = false, onTogglePin, titleAction, desktopOpeningProject,
   state = 'normal', onClose, onMinimize, onToggleMaximize, collection = null, openRequest = null,
-  fileSession, onFileSessionChange, onDirtyChange, onRootChange, onBindProjectSession, onOpenInNewWindow, onFocusFolder, onDesktopRegister,
+  fileSession, onFileSessionChange, onDirtyChange, onRootChange, onProjectOpened, retainPbBaselines = false, onBindProjectSession, onOpenInNewWindow, onFocusFolder, onDesktopRegister,
   onDragStart, onDragMove, onDragEnd, onResizeStart, onActivate, getDirectoryPicker, getShortcuts,
   sessions, SessionProvider, renderSlot, renderFactorySlot, conversationSeat, immersive = false, docking, dockedApps = EMPTY_FILES,
 }) {
@@ -1608,6 +1608,10 @@ export function VscodeWindow({ toolHistory, replaySearch, onRunViewer,
   const [pluginRoots, setPluginRoots] = React.useState(null)
   const [versionEdits, setVersionEdits] = React.useState({})
   const pbProject = enabledPB && sameFolder(pluginRoots?.currentProject?.root, rootPath) ? pluginRoots.currentProject : null
+  const pbtPath = pbProject?.pbtPath
+  React.useEffect(() => {
+    if (pbtPath) onProjectOpened?.(pbtPath, rootPath)
+  }, [pbtPath, rootPath, onProjectOpened])
   const otherDirectory = enabledPB?.supportsOtherFiles && pbProject?.pbtPath ? parentFolder(pbProject.pbtPath) : ''
   const autoGit = normalizePath(pbProject?.sourceGitRoot)
   const bindingKey = 'dsh.world.git-folder:' + (/^[a-z]:\//i.test(rootPath) ? rootPath.toLowerCase() : rootPath)
@@ -1898,7 +1902,7 @@ export function VscodeWindow({ toolHistory, replaySearch, onRunViewer,
     }, signal))), [rpc, session?.id, gitRoot])
   // A status change asks the host to revalidate, but needn't evict decoded text.
   const baseline=usePbBaseline({rpc,sessionId:session?.id,root:rootPath,project:pbProject,enabled:enabledPB?.supportsProjectBaseline,
-    bound:boundGit,visible:sideView==='git' && sidebarOpen && isActive && !minimized})
+    retain:retainPbBaselines,bound:boundGit,visible:sideView==='git' && sidebarOpen && isActive && !minimized})
   const readIndex = React.useMemo(() => temporaryGit || !git?.repo || !session?.id ? baseline.read : (file, signal) => {
     const path = pb?.gitSourcePath?.(pbProject, file, gitRoot) || file
     if (!withinFolder(path, gitRoot)) return null
@@ -4855,7 +4859,7 @@ export function VscodeWindow({ toolHistory, replaySearch, onRunViewer,
   /** Diff controls share the sidebar workflow; historical patches remain read-only. */
   const diffEditor = tab => {
     if (tab.root !== gitRoot) return h('div', { className: 'world-vscode-git-note' }, `此差异属于另一个 Git 目录：${tab.root}`)
-    if (tab.baseline && tab.baseline !== baseline.id) return h('div',{className:'world-vscode-git-note'},'此标签的临时基线未启用。')
+    if (tab.baseline && tab.baseline !== baseline.id) return h('div',{className:'world-vscode-git-note'},`此标签的${baselineLabel}未启用。`)
     const file = !tab.baseline && !tab.commit && git?.files?.find(file => file.path === tab.path)
     return h(GitDiffView, { tab, limit: DIFF_RENDER_LIMIT, busy: Boolean(gitOp), dirty: dirtyGitFile(file),
       onRefresh: () => void loadGitDiff(tab.id, tab),
@@ -4930,11 +4934,12 @@ export function VscodeWindow({ toolHistory, replaySearch, onRunViewer,
     return [...files.values()].map(file=>h('button',{key:file.path,type:'button',className:'world-vscode-git-file','data-git-path':file.path,
       disabled:!baseline.id,onClick:()=>openGitDiff({...file,baseline:baseline.id},false)},`${file.worktree}  ${file.path}${file.draft ? '（未保存）' : ''}`))
   }
+  const baselineLabel = retainPbBaselines ? '工程基线' : '临时基线'
   const gitPanel = () => h('div', { className: 'world-vscode-git' },
     h('div', { className: 'world-vscode-git-branch' },
       h('span', { className: 'world-vscode-git-branch-icon' }, h(BranchIcon)),
       h('span', { className: 'world-vscode-git-branch-name', title: git?.root || '' },
-        !rootPath ? '先打开文件夹' : !git ? '读取中…' : git.repo ? (git.branch || 'HEAD') : baseline.eligible ? 'PB 工程临时基线' : '未检测到仓库'),
+        !rootPath ? '先打开文件夹' : !git ? '读取中…' : git.repo ? (git.branch || 'HEAD') : baseline.eligible ? (retainPbBaselines ? 'PB 工程基线' : 'PB 工程临时基线') : '未检测到仓库'),
       git?.ahead ? h('span', { className: 'world-vscode-git-track is-ahead', title: `领先上游 ${git.ahead} 个提交` }, `↑${git.ahead}`) : null,
       git?.behind ? h('span', { className: 'world-vscode-git-track is-behind', title: `落后上游 ${git.behind} 个提交` }, `↓${git.behind}`) : null),
     git?.repo ? h(React.Fragment, null,
@@ -4975,7 +4980,7 @@ export function VscodeWindow({ toolHistory, replaySearch, onRunViewer,
             h('button',{type:'button',disabled:!baseline.state.canUndo || !!baseline.state.operation,
               title:'退回上一版比较基线，不改动工程文件或草稿',onClick:()=>void baseline.changeHead('undo')},baseline.state.operation==='undo' ? '撤销中…' : '撤销上次提交')),
           baseline.state?.actionError && h('div',{className:'world-vscode-git-msg is-error',role:'alert'},baseline.state.actionError),
-          h('div',{className:'world-vscode-git-note'},baseline.state?.error || (baseline.state?.loading || !baseline.id ? '正在读取临时基线…' : `相对当前临时基线：${baseline.state.files.length} 项已保存更改`)),
+          h('div',{className:'world-vscode-git-note'},baseline.state?.error || (baseline.state?.loading || !baseline.id ? `正在读取${baselineLabel}…` : `相对当前${baselineLabel}：${baseline.state.files.length} 项已保存更改`)),
           ...baselineRows(),
           h('button',{type:'button',onClick:()=>openPicker('git')},'选择 Git 文件夹'))
         : !git.repo ? h('div', { className: 'world-vscode-git-empty' },
@@ -5374,6 +5379,7 @@ export function VscodeWindow({ toolHistory, replaySearch, onRunViewer,
     h('div', { className: 'world-vscode-title' }, h(VscodeGlyph, { size: 16 }),
       h('span', null, titleTab ? `${baseName(titleTab.path)} — ${displayName}` : `Visual Studio Code — ${displayName}`)),
     h('div', { className: 'world-vscode-title-actions' },
+      titleAction,
       ...[[-1,'后退','←',canGoBack], [1,'前进','→',navigation.forward]].map(([step,label,arrow,enabled]) => h('button', {
         key:label, type:'button', className:'world-vscode-title-btn', 'data-editor-navigation':true, 'aria-label':label,
         title:`${label} (Alt+${arrow})`, disabled:!enabled, onClick:() => void navigateRef.current(step),
@@ -6059,6 +6065,6 @@ export function VscodeWindow({ toolHistory, replaySearch, onRunViewer,
     type: 'button', role: 'menuitem',
     onClick: () => void copyFilePath(fileMenu.path, false),
   }, '复制绝对路径'))) : null,
-  gutterDetails && h(GutterDiffDialog, { baseline:temporaryGit, details: gutterDetails, onClose: () => setGutterDetails(null) }),
+  gutterDetails && h(GutterDiffDialog, { baseline:temporaryGit, baselineLabel:retainPbBaselines ? '工程基线' : '工程临时基线', details: gutterDetails, onClose: () => setGutterDetails(null) }),
   errorDetails && h(ErrorDetailsDialog, { details: errorDetails, onClose: () => setErrorDetails(null) })))
 }

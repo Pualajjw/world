@@ -1,0 +1,17 @@
+﻿:root { --world-taskbar-height: 0px; color-scheme: dark; }
+body { margin: 0; background: var(--world-surface); color: var(--world-ink); font-family: var(--world-font); }
+.cli-chat { display: flex; flex-direction: column; overflow: hidden; }
+.cli-chat .messages { overflow: auto; flex: 1; }
+.cli-chat article, .cli-chat form { padding: 1em; }
+.cli-chat article + article, .cli-chat form { border-top: 1px solid var(--world-line); }
+.cli-chat pre, .cli-chat p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cli-chat article > strong, .cli-chat small { color: var(--world-accent); }
+.cli-chat textarea { box-sizing: border-box; width: 100%; resize: vertical; min-height: 4em; background: var(--world-surface-1); color: inherit; font: inherit; }
+.cli-chat [role=alert] { color: #f48771; overflow-wrap: anywhere; }
+.cli-chat .world-vscode-chat-empty-actions { justify-content: flex-end; }
+
+/* The editor header replaces the Windows title bar in this shell only. */
+.world-vscode-titlebar { app-region: drag; }
+.world-vscode-titlebar button { app-region: no-drag; }
+
+.world-vscode-title-btn.standalone-update { width: auto; padding-inline: .5em; }

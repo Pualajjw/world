@@ -50,6 +50,10 @@ world 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（
 
 ![cb_1.clicked 的 Script 视图：带语法高亮的 PowerScript 事件代码](prototype/shots/pbt-srw-script.png)
 
+**[World Vscode 独立版（Windows x86）](world-vscode-pb-standalone/README.md)**：用 `world vscode.exe` 打开 `pbjson.pbt`，在工程树中选择应用对象即可查看 `open` 事件。
+
+![World Vscode 独立版中的 pbjson 工程树和 PowerScript 编辑器](world-vscode-pb-standalone/docs/pbjson-project.png)
+
 ## 功能
 
 | 模块 | 能做什么 | 文档 |

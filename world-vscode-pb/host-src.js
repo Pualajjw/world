@@ -11,12 +11,12 @@ export const name = 'world-vscode-pb'
 export const inject = ['worldVscodeHost', 'fs', 'sessions', 'sandboxPolicy', 'connection']
 
 export function apply(ctx) {
-  const { serve, editor, toolDirs, FsError, writableRoots } = ctx.worldVscodeHost
+  const { serve, editor, toolDirs, FsError, writableRoots, compiledIndex, pbdEnabled } = ctx.worldVscodeHost
   serve(ctx, 'world-vscode-pb-api', ['catalog'], runtimeApiService(), 'WORLD_PB_SYSTEM_API')
-  const roots = createProjectRoots(ctx, { FsError, writableRoots })
+  const roots = createProjectRoots(ctx, { FsError, writableRoots, compiledIndex, pbdEnabled })
   serve(ctx, 'world-vscode-roots', ['objects'], roots, 'WORLD_VSCODE_ROOTS')
   serve(ctx, 'world-vscode-roots', ['other-files'], createOtherFiles({roots,sessionOf:editor.sessionOf}), 'WORLD_PB_OTHER_FILES')
-  const baselines=createPbBaselines(ctx,{roots,sessionOf:editor.sessionOf})
+  const baselines=createPbBaselines(ctx,{roots,sessionOf:editor.sessionOf,compiledIndex,withProjectLock:ctx.worldVscodeHost.withProjectBaselineLock})
   serve(ctx,'world-vscode-pb-baseline',['open','forget','status','source','diff','commit','undo'],baselines,'WORLD_PB_BASELINE')
   ctx.effect(()=>()=>baselines.dispose(),'world-vscode-pb: temporary baselines')
   const packages = createPackageService(ctx, { roots, sessionOf: editor.sessionOf, toolDirs, writableRoots })

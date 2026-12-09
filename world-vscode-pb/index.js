@@ -896,6 +896,7 @@ function createPbActions(ctx, {
   sessionOf,
   writableRoots,
   python = pbPythonRuntime,
+  nativeBuild = false,
   toolDirs = () => [],
   platform = process.platform,
   env = process.env
@@ -963,11 +964,12 @@ function createPbActions(ctx, {
       const runPbt = op === "run" && project.kind === "pbt";
       const interpreter = runPbt && version < 90 && (wineRun && env.WORLD_PB_PYTHON || python(false));
       let native;
-      if (runPbt && !interpreter) {
+      const buildNative = nativeBuild && (op === "build" || op === "build-pbd");
+      if (buildNative || runPbt && !interpreter) {
         native = toolDirs().map((dir) => join3(dir, "pbnpm.exe")).find((path) => isAbsolute2(path) && statSync(path, { throwIfNoEntry: false })?.isFile());
         if (!native) throw new Error("\u672A\u627E\u5230 PBT \u542F\u52A8\u5668\uFF0C\u8BF7\u5B89\u88C5\u5E26 pbnpm.exe\uFF08PB9+ \u9700\u8981 0.8.7 \u6216\u66F4\u9AD8\u7248\u672C\uFF09\u7684 pbnpm \u63D2\u4EF6\u3002");
       }
-      const args = [op, target, String(version)];
+      const args = buildNative ? ["build", op === "build" ? "exe" : "pbd", target, "--pb-version", String(version)] : [op, target, String(version)];
       if (runPbt && !native && version === 80) {
         let writable = policy.mode === "danger-full-access";
         if (policy.mode === "workspace-write") {
@@ -1000,7 +1002,9 @@ function createPbActions(ctx, {
           if (payload.overwrite) throw new Error("PBD \u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u7F16\u8BD1\u5E76\u786E\u8BA4\u8986\u76D6\u3002");
           return { confirmOverwrite: confirmation, output };
         }
-        args.push(library2, st ? `${st.size}:${st.mtimeNs}` : "new");
+        const expected = st ? `${st.size}:${st.mtimeNs}` : "new";
+        if (buildNative) args.push("--library", library2, "--expected", expected);
+        else args.push(library2, expected);
       }
       if (op === "build") {
         if (project.kind !== "pbt") throw new Error("\u4E8C\u8FDB\u5236\u5DE5\u7A0B\u8BF7\u5148\u8FD8\u539F\u4E3A PBT/PBL \u518D\u6253\u5305\u3002");
@@ -1014,7 +1018,12 @@ function createPbActions(ctx, {
           const dir = await ctx.fs.resolve(parent, { signal });
           if (!allowed.some((p) => ctx.fs.contains(p, dir))) throw new Error("\u8F93\u51FA\u76EE\u5F55\u4E0D\u5728\u4F1A\u8BDD\u53EF\u5199\u8303\u56F4\u5185\u3002");
         }
-        args.push(directory2, payload.mode, asset(payload.icon, ".ico", target), asset(payload.pbr, ".pbr", target));
+        const icon = asset(payload.icon, ".ico", target), pbr = asset(payload.pbr, ".pbr", target);
+        if (buildNative) {
+          args.push("--out", directory2, "--mode", payload.mode);
+          if (icon) args.push("--icon", icon);
+          if (pbr) args.push("--pbr", pbr);
+        } else args.push(directory2, payload.mode, icon, pbr);
         output = join3(directory2, basename(target, extname(target)) + ".exe");
       }
       const busy = [...jobs.values()].filter((job2) => job2.running);
@@ -1041,7 +1050,7 @@ function createPbActions(ctx, {
           graceMs: 1500,
           stdio: { stdin: "ignore", stdout: { maxBytes: 32768 }, stderr: { maxBytes: 32768 } }
         };
-        const handle = wineRun ? await wineRun.spawnWineRun({ subprocess, options, env, interpreter, native, project, args, roots: roots2, workerPath, pbtArgs, job }) : subprocess.spawn({ ...options, argv: native ? [native, ...pbtArgs(target, version)] : [interpreter || python(), "-I", "-B", "-u", workerPath, ...tempArgs, ...args] });
+        const handle = wineRun ? await wineRun.spawnWineRun({ subprocess, options, env, interpreter, native, project, args, roots: roots2, workerPath, pbtArgs, job }) : subprocess.spawn({ ...options, argv: native ? [native, ...buildNative ? args : pbtArgs(target, version)] : [interpreter || python(), "-I", "-B", "-u", workerPath, ...tempArgs, ...args] });
         job.diagnostics.spawned = true;
         if (!native) job.reader = handle.collected.stderr;
         const result = await handle.done;
@@ -1180,7 +1189,7 @@ async function loadSnapshot(dir, id) {
   if (!uuid.test(data.id) || id && data.id !== id || !Array.isArray(data.libs) || data.libs.some((l, i) => !leaf(l.name) || !l.file.startsWith(i + "/") || !leaf(l.file.slice(("" + i).length + 1)) || !/\.(pbl|pbd|exe)$/i.test(l.file))) throw Error("\u4E34\u65F6\u57FA\u7EBF\u6E05\u5355\u635F\u574F\u3002");
   return cache(path, data);
 }
-function createPbBaselines(ctx, { roots, sessionOf, home = join4(process.env.DSH_HOME || join4(homedir(), ".dsh"), "world", "pb-baselines-v1"), python = pbPythonRuntime }) {
+function createPbBaselines(ctx, { roots, sessionOf, home = join4(process.env.DSH_HOME || join4(homedir(), ".dsh"), "world", "pb-baselines-v1"), python = pbPythonRuntime, compiledIndex }) {
   const entries = /* @__PURE__ */ new Map(), removals = /* @__PURE__ */ new Map(), lifetime = new AbortController();
   const init = (dir, loadProject) => {
     let e = entries.get(dir);
@@ -1224,7 +1233,7 @@ function createPbBaselines(ctx, { roots, sessionOf, home = join4(process.env.DSH
     if (!version) return /* @__PURE__ */ new Map();
     const cached = e.indexes.get(path);
     if (cached?.version === version) return cached.rows;
-    const list = file.name.toLowerCase().endsWith(".pbl") ? await pbl(path, null, signal) : JSON.parse((await exec(python(), ["-I", "-B", join4(import.meta.dirname, "pb-baseline-index.py"), path], { signal, windowsHide: true, timeout: 12e4, maxBuffer: 32 * 1024 * 1024 })).stdout);
+    const list = file.name.toLowerCase().endsWith(".pbl") ? await pbl(path, null, signal) : compiledIndex ? await compiledIndex(path, signal, true) : JSON.parse((await exec(python(), ["-I", "-B", join4(import.meta.dirname, "pb-baseline-index.py"), path], { signal, windowsHide: true, timeout: 12e4, maxBuffer: 32 * 1024 * 1024 })).stdout);
     const map = new Map(list.map(([name3, sha, binary]) => [name3.toLowerCase(), { name: name3, sha, binary }]));
     signal.throwIfAborted();
     e.indexes.set(path, { version, rows: map });
@@ -1619,7 +1628,7 @@ async function editDraft(op, project, payload, exe, execute, signal) {
   const temp = await mkdtemp(join5(dir, ".compile-")), staged = join5(temp, "draft.pbl");
   try {
     let result;
-    if (create) result = await execute([pbPythonRuntime(), "-I", "-B", join5(import.meta.dirname, "pb-empty-library.py"), String(project.pbVersion)], temp);
+    if (create) result = await execute([exe, "pbl", "create", staged, "--pb-version", String(project.pbVersion)], temp);
     else {
       await copyFile(path, staged);
       const src = join5(temp, objectFile);
@@ -2129,11 +2138,12 @@ async function readProjects(ctx, { plugin, parts }, signal, onlyRoot) {
   }
   return out;
 }
-async function registeredProjects(ctx, signal, onlyRoot) {
+async function registeredProjects(ctx, signal, onlyRoot, pbdEnabled) {
   const records = Object.getOwnPropertyDescriptor(ctx.fs, /* @__PURE__ */ Symbol.for("@local/dsh-pbnpm/filesystem"))?.value?.records;
   const serves = (p) => records?.get(p.plugin)?.config?.projects?.at?.(p.root);
   const selected = /* @__PURE__ */ new Map();
   for (const registry of REGISTRIES) {
+    if (!pbdEnabled && registry.plugin === "pbnpm-pbd") continue;
     for (const project of await readProjects(ctx, registry, signal, onlyRoot)) {
       const key4 = rootKey(project.root), previous = selected.get(key4);
       if (!previous || !serves(previous) && serves(project)) selected.set(key4, project);
@@ -2142,8 +2152,13 @@ async function registeredProjects(ctx, signal, onlyRoot) {
   return [...selected.values()];
 }
 var exec3 = promisify4(execFile3);
-async function compiledObjects(project, signal) {
+async function compiledObjects(project, signal, compiledIndex) {
   if (!project.compiled?.length) return /* @__PURE__ */ new Map();
+  if (compiledIndex) {
+    const result = /* @__PURE__ */ new Map();
+    for (const [library2, path] of project.compiled) result.set(library2, await compiledIndex(path, signal));
+    return result;
+  }
   try {
     const job = exec3(
       pbPythonRuntime(),
@@ -2166,14 +2181,14 @@ async function stat3(ctx, path, signal) {
     return void 0;
   }
 }
-function createProjectRoots(ctx, { FsError, writableRoots }) {
+function createProjectRoots(ctx, { FsError, writableRoots, compiledIndex, pbdEnabled = true }) {
   const fail = (message, code) => {
     throw new FsError(message, code);
   };
   return {
     async project(root, signal) {
       if (typeof root !== "string" || !isAbsolute7(root)) return null;
-      const [project] = await registeredProjects(ctx, signal, root);
+      const [project] = await registeredProjects(ctx, signal, root, pbdEnabled);
       return project ?? null;
     },
     async saveSource(request2) {
@@ -2189,7 +2204,7 @@ function createProjectRoots(ctx, { FsError, writableRoots }) {
       if (operation === "objects") {
         const project = await this.project(payload?.root, signal);
         if (!project) fail("\u672A\u627E\u5230\u5F53\u524D PowerBuilder \u5DE5\u7A0B\u3002", "WORLD_ROOTS_PROJECT");
-        const libraries = [], skipped = [], compiled = await compiledObjects(project, signal);
+        const libraries = [], skipped = [], compiled = await compiledObjects(project, signal, compiledIndex);
         for (const library2 of new Set(project.libraryNames)) {
           signal?.throwIfAborted();
           if (!/^[^/\\:]+\.(?:pbl|pbd)$/i.test(library2)) continue;
@@ -2211,7 +2226,7 @@ function createProjectRoots(ctx, { FsError, writableRoots }) {
       }
       if (operation !== "scan") fail("\u4E0D\u652F\u6301\u7684\u76EE\u5F55\u63A2\u6D4B\u64CD\u4F5C\u3002", "WORLD_ROOTS_OP");
       const active = signal ?? AbortSignal.timeout(5e3);
-      const projects = await registeredProjects(ctx, active);
+      const projects = await registeredProjects(ctx, active, void 0, pbdEnabled);
       projects.sort((left, right) => left.name.localeCompare(right.name));
       const currentProject = typeof payload?.root === "string" && payload.root ? projects.find((p) => rootKey(p.root) === rootKey(payload.root)) : null;
       const repo = await sourceRepository(currentProject, ctx.fs, active).catch(() => {
@@ -2788,12 +2803,12 @@ async function runPbTest({ payload, active, openDocument, runner, fail, toolDirs
 var name2 = "world-vscode-pb";
 var inject = ["worldVscodeHost", "fs", "sessions", "sandboxPolicy", "connection"];
 function apply(ctx) {
-  const { serve, editor, toolDirs, FsError, writableRoots } = ctx.worldVscodeHost;
+  const { serve, editor, toolDirs, FsError, writableRoots, compiledIndex, pbdEnabled } = ctx.worldVscodeHost;
   serve(ctx, "world-vscode-pb-api", ["catalog"], runtimeApiService(), "WORLD_PB_SYSTEM_API");
-  const roots = createProjectRoots(ctx, { FsError, writableRoots });
+  const roots = createProjectRoots(ctx, { FsError, writableRoots, compiledIndex, pbdEnabled });
   serve(ctx, "world-vscode-roots", ["objects"], roots, "WORLD_VSCODE_ROOTS");
   serve(ctx, "world-vscode-roots", ["other-files"], createOtherFiles({ roots, sessionOf: editor.sessionOf }), "WORLD_PB_OTHER_FILES");
-  const baselines = createPbBaselines(ctx, { roots, sessionOf: editor.sessionOf });
+  const baselines = createPbBaselines(ctx, { roots, sessionOf: editor.sessionOf, compiledIndex });
   serve(ctx, "world-vscode-pb-baseline", ["open", "forget", "status", "source", "diff", "commit", "undo"], baselines, "WORLD_PB_BASELINE");
   ctx.effect(() => () => baselines.dispose(), "world-vscode-pb: temporary baselines");
   const packages = createPackageService(ctx, { roots, sessionOf: editor.sessionOf, toolDirs, writableRoots });

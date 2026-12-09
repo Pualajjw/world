@@ -2,7 +2,7 @@
 // Capture open handles first (PBL saves replace files atomically), copy one library at a
 // time in the background, and publish the manifest last. Never index/export on open.
 import {createHash, randomUUID} from 'node:crypto'
-import {open,readFile,writeFile,readdir,stat,statfs,mkdir,rm,rename} from 'node:fs/promises'
+import {open,readFile,writeFile,readdir,stat,statfs,mkdir,mkdtemp,cp,rm,rename} from 'node:fs/promises'
 import {basename,dirname,isAbsolute,join,resolve} from 'node:path'
 import {homedir} from 'node:os'
 import {execFile} from 'node:child_process'
@@ -86,8 +86,33 @@ async function loadSnapshot(dir,id) {
   return cache(path,data)
 }
 
-export function createPbBaselines(ctx,{roots,sessionOf,home=join(process.env.DSH_HOME || join(homedir(),'.dsh'),'world','pb-baselines-v1'),python=pbPythonRuntime}) {
-  const entries=new Map(), removals=new Map(), lifetime=new AbortController()
+async function readHistory(dir) {
+  let history
+  try { history=JSON.parse(await readFile(join(dir,'history.json'),'utf8')) }
+  catch(error) { if(error.code==='ENOENT')return []; throw error }
+  if(!Array.isArray(history) || history.some(id=>typeof id!=='string' || !uuid.test(id)))throw Error('基线提交记录损坏。')
+  return history
+}
+
+// Import a published snapshot left by a previous standalone window, including its undo stack.
+async function importWindowBaseline(home,dir,p) {
+  if(await regular(join(dir,'manifest.json')))return
+  const previous=Array.isArray(p.previousWindows) ? p.previousWindows.filter(id=>typeof id==='string' && /^editor-\d+$/.test(id)) : []
+  for(const session of new Set([p.sessionId,...previous,'editor-1'])) {
+    const old=join(home,hash(JSON.stringify([session,key(p.root)])))
+    if(!await regular(join(old,'manifest.json')))continue
+    const stage=await mkdtemp(join(home,'import-'))
+    try {
+      await cp(old,stage,{recursive:true})
+      await loadSnapshot(stage,(await readHistory(stage)).at(-1))
+      await rename(stage,dir)
+    } finally {await removeTree(stage)}
+    return
+  }
+}
+
+export function createPbBaselines(ctx,{roots,sessionOf,home=join(process.env.DSH_HOME || join(homedir(),'.dsh'),'world','pb-baselines-v1'),python=pbPythonRuntime,compiledIndex,withProjectLock}) {
+  const entries=new Map(), removals=new Map(), pending=new Set(), lifetime=new AbortController()
   const init=(dir,loadProject)=>{
     let e=entries.get(dir); if(e)return e
     e={ctrl:new AbortController(),history:[],readers:new Set(),writing:null}; entries.set(dir,e)
@@ -95,8 +120,7 @@ export function createPbBaselines(ctx,{roots,sessionOf,home=join(process.env.DSH
     e.ready=(async()=>{await removals.get(dir); signal.throwIfAborted()
       const project=await loadProject(signal);signal.throwIfAborted()
       if(!project?.mounts)throw Error('未找到登记的工程库。')
-      try {e.history=JSON.parse(await readFile(join(dir,'history.json'),'utf8'))} catch(err){if(err.code!=='ENOENT')throw err}
-      if(!Array.isArray(e.history) || e.history.some(id=>typeof id!=='string' || !uuid.test(id)))throw Error('临时基线提交记录损坏。')
+      e.history=await readHistory(dir)
       try {e.head=await loadSnapshot(dir,e.history.at(-1))} catch(err){
         if(e.history.length || err.code!=='ENOENT')throw err
         if(!project.mounts.length)throw Error('未找到登记的工程库。')
@@ -110,7 +134,7 @@ export function createPbBaselines(ctx,{roots,sessionOf,home=join(process.env.DSH
   async function rows(e,file,path,version,signal) {
     if (!version) return new Map()
     const cached=e.indexes.get(path);if(cached?.version===version)return cached.rows
-    const list=file.name.toLowerCase().endsWith('.pbl') ? await pbl(path,null,signal) : JSON.parse((await exec(python(),['-I','-B',join(import.meta.dirname,'pb-baseline-index.py'),path],{signal,windowsHide:true,timeout:120000,maxBuffer:32*1024*1024})).stdout)
+    const list=file.name.toLowerCase().endsWith('.pbl') ? await pbl(path,null,signal) : compiledIndex ? await compiledIndex(path,signal,true) : JSON.parse((await exec(python(),['-I','-B',join(import.meta.dirname,'pb-baseline-index.py'),path],{signal,windowsHide:true,timeout:120000,maxBuffer:32*1024*1024})).stdout)
     const map=new Map(list.map(([name,sha,binary])=>[name.toLowerCase(),{name,sha,binary}]))
     signal.throwIfAborted(); e.indexes.set(path,{version,rows:map}); return map
   }
@@ -202,17 +226,14 @@ export function createPbBaselines(ctx,{roots,sessionOf,home=join(process.env.DSH
       return headInfo(entry)
     } finally {if(created)await removeTree(created)}
   }
-  return {async call(op,p,requestSignal){
-    await sessionOf(p,requestSignal,'WORLD_PB_BASELINE',true)
-    if(!p.root || !isAbsolute(p.root))throw Error('无效的工程路径。')
-    const dir=join(home,hash(JSON.stringify([p.sessionId,key(p.root)])))
+  async function operate(op,p,requestSignal,dir,project) {
     if(op==='forget') {
       const e=entries.get(dir);e?.ctrl.abort();entries.delete(dir)
       const prior=removals.get(dir)
       const job=(async()=>{await prior; if(e)await Promise.allSettled([e.ready,e.writing,...e.readers]); await removeTree(dir)})()
       removals.set(dir,job);try{await job}finally{if(removals.get(dir)===job)removals.delete(dir)};return {}
     }
-    const e=op==='open' ? init(dir,s=>roots.project(p.root,s)) : entries.get(dir);if(!e)throw Error('临时基线未打开。')
+    const e=op==='open' || withProjectLock ? init(dir,s=>project || roots.project(p.root,s)) : entries.get(dir);if(!e)throw Error('临时基线未打开。')
     await e.ready
     const signal=AbortSignal.any([requestSignal || lifetime.signal,lifetime.signal,e.ctrl.signal]);signal.throwIfAborted()
     if(op==='open')return headInfo(e)
@@ -226,11 +247,45 @@ export function createPbBaselines(ctx,{roots,sessionOf,home=join(process.env.DSH
     }
     const head=e.head
     const job=(async()=>{
-      const project=await roots.project(p.root,signal)
-      if(!project?.mounts)throw Error('工程不再可用。')
-      const value=await query(op,p,project,head,signal)
+      const current=project || await roots.project(p.root,signal)
+      if(!current?.mounts)throw Error('工程不再可用。')
+      const value=await query(op,p,current,head,signal)
       return op==='status' ? {...info,...value} : value
     })()
     e.readers.add(job);try{return await job}finally{e.readers.delete(job)}
-  },dispose(){lifetime.abort(); entries.clear()}}
+  }
+  async function projectOperation(op,p,requestSignal) {
+    if(op==='forget')return {}
+    const signal=op==='open' ? lifetime.signal : requestSignal || lifetime.signal
+    const project=await roots.project(p.root,signal)
+    if(!project?.pbtPath)throw Error('未找到登记的工程。')
+    const dir=join(home,hash(key(project.pbtPath)))
+    await mkdir(home,{recursive:true})
+    // Other standalone processes may open, commit or undo the same PBT. Hold the
+    // lock through reads too, so undo cannot remove a revision underneath a diff.
+    return withProjectLock(dir,async()=>{
+      const cached=entries.get(dir)
+      if(cached) {
+        if((await readHistory(dir)).at(-1)!==cached.history.at(-1))entries.delete(dir)
+      } else await importWindowBaseline(home,dir,p)
+      const value=await operate(op,p,requestSignal,dir,project)
+      // Keep only recent decoded indexes in memory. Their snapshots stay on disk.
+      const entry=entries.get(dir)
+      if(entry) {
+        entries.delete(dir); entries.set(dir,entry)
+        if(entries.size>8)entries.delete(entries.keys().next().value)
+      }
+      return value
+    },{signal,waitMs:120000})
+  }
+  return {async call(op,p,requestSignal){
+    await sessionOf(p,requestSignal,'WORLD_PB_BASELINE',true)
+    if(!p.root || !isAbsolute(p.root))throw Error('无效的工程路径。')
+    if(!withProjectLock)return operate(op,p,requestSignal,join(home,hash(JSON.stringify([p.sessionId,key(p.root)]))))
+    const job=projectOperation(op,p,requestSignal)
+    pending.add(job);try{return await job}finally{pending.delete(job)}
+  },async dispose(){
+    if(withProjectLock)await Promise.allSettled(pending)
+    lifetime.abort(); entries.clear()
+  }}
 }

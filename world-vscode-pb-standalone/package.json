@@ -1,0 +1,43 @@
+{
+  "name": "world-vscode-pb-standalone",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "main.mjs",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node build.mjs && node launch.mjs",
+    "package": "node package.mjs",
+    "test": "node test.mjs && node --test test-update.mjs",
+    "verify:release": "node verify-release.mjs",
+    "pretest": "node build.mjs"
+  },
+  "dependencies": {
+    "@codemirror/autocomplete": "6.18.6",
+    "@codemirror/commands": "6.8.1",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/search": "6.7.2",
+    "@codemirror/state": "6.5.2",
+    "@codemirror/view": "6.38.6",
+    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/dsh-atomic-write": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-fs": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-fs-local": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-sandbox": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-subprocess-local": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-tool-fs-search": "0.2.2-rc.3",
+    "diff": "8.0.4",
+    "markdown-it": "14.2.0",
+    "react": "19.2.3",
+    "react-dom": "19.2.3"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "2.6.2",
+    "7zip-bin": "^5.2.0",
+    "electron": "42.3.0",
+    "esbuild": "0.28.2",
+    "png-to-ico": "3.0.2",
+    "rcedit": "5.0.2",
+    "yauzl": "2.10.0"
+  }
+}

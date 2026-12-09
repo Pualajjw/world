@@ -66,11 +66,12 @@ async function readProjects(ctx, { plugin, parts }, signal, onlyRoot) {
 
 // Registries outlive their plugins. For duplicate roots, prefer a live exact mount;
 // keep the registry order for ties, including legacy hosts without overlay records.
-async function registeredProjects(ctx, signal, onlyRoot) {
+async function registeredProjects(ctx, signal, onlyRoot, pbdEnabled) {
   const records = Object.getOwnPropertyDescriptor(ctx.fs, Symbol.for('@local/dsh-pbnpm/filesystem'))?.value?.records
   const serves = p => records?.get(p.plugin)?.config?.projects?.at?.(p.root)
   const selected = new Map()
   for (const registry of REGISTRIES) {
+    if (!pbdEnabled && registry.plugin === 'pbnpm-pbd') continue
     for (const project of await readProjects(ctx, registry, signal, onlyRoot)) {
       const key = rootKey(project.root), previous = selected.get(key)
       if (!previous || (!serves(previous) && serves(project))) selected.set(key, project)
@@ -80,8 +81,13 @@ async function registeredProjects(ctx, signal, onlyRoot) {
 }
 
 const exec = promisify(execFile)
-async function compiledObjects(project, signal) {
+async function compiledObjects(project, signal, compiledIndex) {
   if (!project.compiled?.length) return new Map()
+  if (compiledIndex) {
+    const result = new Map()
+    for (const [library,path] of project.compiled) result.set(library,await compiledIndex(path,signal))
+    return result
+  }
   try {
     // One isolated worker per cold project index, not a Python startup for every PBD.
     const job = exec(pbPythonRuntime(), ['-I', '-B', join(import.meta.dirname, 'pb-object-index.py')],
@@ -102,13 +108,13 @@ async function stat(ctx, path, signal) {
  * @param ctx Host context: `fs` answers for both the disk and the plugin overlays.
  * @param config `FsError` for the RPC vocabulary and the tool folders found at load time.
  */
-export function createProjectRoots(ctx, { FsError, writableRoots }) {
+export function createProjectRoots(ctx, { FsError, writableRoots, compiledIndex, pbdEnabled = true }) {
   const fail = (message, code) => { throw new FsError(message, code) }
 
   return {
     async project(root, signal) {
       if (typeof root !== 'string' || !isAbsolute(root)) return null
-      const [project] = await registeredProjects(ctx, signal, root)
+      const [project] = await registeredProjects(ctx, signal, root, pbdEnabled)
       return project ?? null
     },
     async saveSource(request) {
@@ -125,7 +131,7 @@ export function createProjectRoots(ctx, { FsError, writableRoots }) {
       if (operation === 'objects') {
         const project = await this.project(payload?.root, signal)
         if (!project) fail('未找到当前 PowerBuilder 工程。', 'WORLD_ROOTS_PROJECT')
-        const libraries = [], skipped = [], compiled = await compiledObjects(project, signal)
+        const libraries = [], skipped = [], compiled = await compiledObjects(project, signal, compiledIndex)
         for (const library of new Set(project.libraryNames)) {
           signal?.throwIfAborted()
           if (!/^[^/\\:]+\.(?:pbl|pbd)$/i.test(library)) continue
@@ -146,7 +152,7 @@ export function createProjectRoots(ctx, { FsError, writableRoots }) {
       }
       if (operation !== 'scan') fail('不支持的目录探测操作。', 'WORLD_ROOTS_OP')
       const active = signal ?? AbortSignal.timeout(5000)
-      const projects = await registeredProjects(ctx, active)
+      const projects = await registeredProjects(ctx, active, undefined, pbdEnabled)
       projects.sort((left, right) => left.name.localeCompare(right.name))
       const currentProject = typeof payload?.root === 'string' && payload.root
         ? projects.find(p => rootKey(p.root) === rootKey(payload.root)) : null

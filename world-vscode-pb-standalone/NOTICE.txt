@@ -1,0 +1,21 @@
+World Vscode 独立版：PowerBuilder 运行库版权声明
+
+pbvm*.dll（PowerBuilder 虚拟机）、pbdwe*.dll（DataWindow 引擎）、pborca*.dll
+及相关模块是商业专有软件，版权归各自权利人所有。这些运行库最初由 PowerSoft
+和 Sybase 开发，后归 SAP 所有；PowerBuilder 产品线现由 Appeon 维护。
+
+本独立版的 EXE 和 ZIP 不附带上述运行库。pbnpm 按需下载、缓存运行库，或使用
+本机已有副本，不改变其权属和许可条件。pbhelp 自身代码的 Apache-2.0 许可和
+pypower 的 MIT 许可均不适用于这些运行库。请确保你持有相应版本的合法有效
+授权；使用、复制或再分发运行库须遵守原厂最终用户许可协议及运行时分发条款。
+本工具不授予任何额外的使用、复制、再分发、反向工程或创作衍生作品的权利。
+
+PowerBuilder、Sybase、SAP 和 Appeon 等商标归各自权利人所有，在此仅用于说明
+兼容性。本工具是独立的非官方项目，与上述公司无隶属关系，未经其赞助、认证
+或背书，亦不由其提供支持。
+
+本工具按“现状”提供，不附带任何明示或默示的担保。请在读写或构建工程前备份
+源码和库文件，并在生产使用前验证生成的 EXE、PBD 等产物。
+
+pbhelp 项目的完整版权、商标与免责声明见本包 licenses/pbhelp/NOTICE；同目录
+保留了该声明引用的 LICENSE 和 pypower/LICENSE。其他第三方组件适用各自的许可。

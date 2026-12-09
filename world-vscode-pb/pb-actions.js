@@ -23,7 +23,7 @@ function asset(input, extension, project) {
 const pbtArgs = (target, version) => ['run', target, '--pb-version', String(version), ...(version >= 90 ? ['--require-ide-mode'] : [])]
 const workerPath = join(import.meta.dirname, 'pb-project.py')
 
-export function createPbActions(ctx, { roots, sessionOf, writableRoots, python = pbPythonRuntime, toolDirs = () => [],
+export function createPbActions(ctx, { roots, sessionOf, writableRoots, python = pbPythonRuntime, nativeBuild = false, toolDirs = () => [],
   platform = process.platform, env = process.env }) {
   const jobs = new Map(), lifetime = new AbortController()
   // Only the worker preamble is diagnostic metadata. Never expose arbitrary output to the timeline.
@@ -85,11 +85,12 @@ export function createPbActions(ctx, { roots, sessionOf, writableRoots, python =
       // PB9+ always uses the shared native IDE-mode entry, even when Python is installed.
       const interpreter = runPbt && version < 90 && ((wineRun && env.WORLD_PB_PYTHON) || python(false))
       let native
-      if (runPbt && !interpreter) {
+      const buildNative = nativeBuild && (op === 'build' || op === 'build-pbd')
+      if (buildNative || (runPbt && !interpreter)) {
         native = toolDirs().map(dir => join(dir, 'pbnpm.exe')).find(path => isAbsolute(path) && statSync(path, { throwIfNoEntry: false })?.isFile())
         if (!native) throw new Error('未找到 PBT 启动器，请安装带 pbnpm.exe（PB9+ 需要 0.8.7 或更高版本）的 pbnpm 插件。')
       }
-      const args = [op, target, String(version)]
+      const args = buildNative ? ['build',op === 'build' ? 'exe' : 'pbd',target,'--pb-version',String(version)] : [op,target,String(version)]
       if (runPbt && !native && version === 80) {
         // Split PB8 projects need private run files next to the PBT, never outside writable roots.
         let writable = policy.mode === 'danger-full-access'
@@ -124,7 +125,9 @@ export function createPbActions(ctx, { roots, sessionOf, writableRoots, python =
           if (payload.overwrite) throw new Error('PBD 已变化，请重新编译并确认覆盖。')
           return {confirmOverwrite:confirmation,output}
         }
-        args.push(library,st ? `${st.size}:${st.mtimeNs}` : 'new')
+        const expected = st ? `${st.size}:${st.mtimeNs}` : 'new'
+        if (buildNative) args.push('--library',library,'--expected',expected)
+        else args.push(library,expected)
       }
       if (op === 'build') {
         if (project.kind !== 'pbt') throw new Error('二进制工程请先还原为 PBT/PBL 再打包。')
@@ -138,7 +141,12 @@ export function createPbActions(ctx, { roots, sessionOf, writableRoots, python =
           const dir = await ctx.fs.resolve(parent, { signal })
           if (!allowed.some(p => ctx.fs.contains(p, dir))) throw new Error('输出目录不在会话可写范围内。')
         }
-        args.push(directory, payload.mode, asset(payload.icon, '.ico', target), asset(payload.pbr, '.pbr', target))
+        const icon = asset(payload.icon,'.ico',target), pbr = asset(payload.pbr,'.pbr',target)
+        if (buildNative) {
+          args.push('--out',directory,'--mode',payload.mode)
+          if (icon) args.push('--icon',icon)
+          if (pbr) args.push('--pbr',pbr)
+        } else args.push(directory,payload.mode,icon,pbr)
         output = join(directory, basename(target, extname(target)) + '.exe')
       }
       // Check after the last await; two windows cannot race the same PBL/project.
@@ -166,7 +174,7 @@ export function createPbActions(ctx, { roots, sessionOf, writableRoots, python =
           stdio: { stdin: 'ignore', stdout: { maxBytes: 32768 }, stderr: { maxBytes: 32768 } } }
         const handle = wineRun
           ? await wineRun.spawnWineRun({ subprocess, options, env, interpreter, native, project, args, roots, workerPath, pbtArgs, job })
-          : subprocess.spawn({ ...options, argv: native ? [native, ...pbtArgs(target, version)]
+          : subprocess.spawn({ ...options, argv: native ? [native, ...(buildNative ? args : pbtArgs(target, version))]
             : [interpreter || python(), '-I', '-B', '-u', workerPath, ...tempArgs, ...args] })
         job.diagnostics.spawned = true
         if (!native) job.reader = handle.collected.stderr
