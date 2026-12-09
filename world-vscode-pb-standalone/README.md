@@ -83,7 +83,9 @@ node verify-native-build.mjs
 node verify-addon.mjs ..\..\pbnpm-pbd
 ```
 
-发布时先更新 `world/package.json` 的版本，在本目录运行 `npm run package`，然后在同一目录运行 `..\sync-world.cmd`。打包会把 World 版本写入应用，并将 EXE、ZIP 的 SHA-256 和文件索引存入本地 `release/update-build.json`。同步脚本发布 `world-vscode-update.json`，并在存在上一版清单且有文件内容变化时生成 `world-vscode-patch.bin`。首个版本提供基线清单；跨版本所需的额外文件通过当前 ZIP 的 HTTP Range 获取。
+默认运行 `..\sync-world.cmd` 只同步并推送源码，不需要 `gh` 或本地打包制品，也不会创建或修改 GitHub Release。
+
+发布独立版时，先更新 `world/package.json` 的版本，在本目录运行 `npm run package`，然后在同一目录运行 `..\sync-world.cmd releases`。打包会把 World 版本写入应用，并将 EXE、ZIP 的 SHA-256 和文件索引存入本地 `release/update-build.json`。同步脚本发布 `world-vscode-update.json`，并在存在上一版清单且有文件内容变化时生成 `world-vscode-patch.bin`。首个版本提供基线清单；跨版本所需的额外文件通过当前 ZIP 的 HTTP Range 获取。
 
 `node --test test-update.mjs` 使用本地小型制品和模拟的 Release 响应，覆盖增量、跨版、校验失败与重试。
 
