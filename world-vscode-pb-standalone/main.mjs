@@ -6,15 +6,15 @@ import {stat} from 'node:fs/promises'
 
 import {dirname, join, resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {createChats} from './chats.mjs'
 import {checkRelease, installUpdate, newestInstalled, planUpdate} from './incremental-update.mjs'
 import {lastProject} from './last-project.mjs'
+import {createTerminals, listAgents} from './terminal-session.mjs'
 
 app.setName('World Vscode')
 const windows = new Map(), calls = new Map(), root = import.meta.dirname
 const initial = process.argv.slice(app.isPackaged ? 1 : 2).find(arg => !arg.startsWith('--'))
 const defaultFolder = app.isPackaged ? app.getPath('documents') : resolve(root,'../../../..')
-let worker, chats, shuttingDown = false
+let worker, terminals, shuttingDown = false
 const sessionFor = frame => `editor-${frame.id}`
 const slash = path => path.replaceAll('\\','/')
 async function locate(target) {
@@ -40,6 +40,10 @@ async function openWindow(target, restoring = false) {
   })
   win.once('closed', () => {
     windows.delete(id)
+    // Terminals belong to their window: closing it must not leave orphaned cli processes.
+    // 收终端失败也不能挡住后面的 worker 释放，否则会话和待处理调用会一起泄漏。
+    try { for (const key of terminals.ids()) if (key.startsWith(`${id}:`)) terminals.close(key) }
+    catch (error) { console.error(error) }
     if (worker?.connected) {
       for (const [key, ref] of calls) if (ref.owner === id) worker.send({method:'$cancel',id:key})
       worker.send({method:'$release',session:`editor-${id}`})
@@ -69,8 +73,18 @@ async function start() {
     await once(child,'spawn'); child.unref(); app.quit(); return
   }
   const projects = lastProject(app.getPath('userData'))
-  chats = await createChats(join(app.getPath('userData'),'conversations'), chat => {
-    for (const {win} of windows.values()) win.webContents.send('chat-update', chat)
+  terminals = createTerminals({cwdFor: cwd => {
+    const target = resolve(cwd || defaultFolder)
+    return target
+  }})
+  // 内部 key 是「窗口:标签」，转发给渲染层时只给标签 id——界面按标签过滤，前缀会挡住匹配。
+  const forward = (channel, key, value) => {
+    const [ownerId, ...rest] = key.split(':'), owner = windows.get(Number(ownerId))
+    if (owner && !owner.win.isDestroyed()) owner.win.webContents.send(channel, rest.join(':'), value)
+  }
+  terminals.setHandlers({
+    data: (key, data) => forward('terminal-data', key, data),
+    exit: (key, result) => forward('terminal-exit', key, result),
   })
   const workerEnv = {...process.env, ELECTRON_RUN_AS_NODE:'1', WORLD_VSCODE_PBD_DIR:join(publicDir,'pbnpm-pbd')}
   if (app.isPackaged) {
@@ -115,15 +129,15 @@ async function start() {
       }
       const answer = await show(`v${version} 已准备好，重启后生效。`,{buttons:['立即重启','稍后'],defaultId:0,cancelId:1})
       if (answer.response !== 0) return
-      if ([...windows.values()].some(state => state.dirty) || chats.all().some(chat => chat.running)) {
-        await show('请先保存已修改的文件，并等待或停止进行中的对话，然后重启。'); return
+      if ([...windows.values()].some(state => state.dirty)) {
+        await show('请先保存已修改的文件，然后重启。'); return
       }
       restart = true
       for (const {win:window} of windows.values()) window.close()
     } catch (error) { if (!win.isDestroyed()) await show(error.message,{type:'error'}) }
     finally { checking = false }
   })
-  listen('init',(state, frame) => ({canUpdate:app.isPackaged,cwd:state.cwd, file:state.file, fallback:state.fallback, id:sessionFor(frame), chats:chats.all()}))
+  listen('init',(state, frame) => ({canUpdate:app.isPackaged,cwd:state.cwd, file:state.file, fallback:state.fallback, id:sessionFor(frame)}))
   listen('project-opened',(state, _, path, cwd) => {
     if (cwd === state.cwd) return projects.remember(path)
   })
@@ -144,13 +158,27 @@ async function start() {
     if (command === 'max') win.isMaximized() ? win.unmaximize() : win.maximize()
     if (command === 'pin') {win.setAlwaysOnTop(!win.isAlwaysOnTop()); return win.isAlwaysOnTop()}
   })
-  listen('chat-create',(state,_,cwd) => chats.create(cwd || state.cwd))
-  listen('chat-send',(_,__,id,text) => chats.send(id,text))
-  listen('chat-stop',(_,__,id) => chats.stop(id))
+  // 会话 = 一个 PTY。key 带上窗口 id，关窗口时能精确收掉属于它的进程。
+  listen('terminal-list', () => listAgents())
+  listen('terminal-open', (state, frame, request = {}) => {
+    const key = `${frame.id}:${request.id}`
+    if (!/^[\w-]{1,64}$/.test(String(request.id || ''))) throw Error('终端标识无效。')
+    if (request.profile !== undefined && typeof request.profile !== 'string') throw Error('终端 profile 无效。')
+    return terminals.open({id: key, agent: request.agent, profile: request.profile,
+      cwd: request.cwd || state.cwd, cols: request.cols, rows: request.rows})
+  })
+  listen('terminal-write', (_, frame, id, data) => {
+    if (typeof data !== 'string' || data.length > 65536) throw Error('终端输入无效。')
+    terminals.write(`${frame.id}:${id}`, data)
+  })
+  listen('terminal-attach', (_, frame, id) => terminals.attach(`${frame.id}:${id}`))
+  listen('terminal-resize', (_, frame, id, cols, rows) => terminals.resize(`${frame.id}:${id}`, cols, rows))
+  listen('terminal-close', (_, frame, id) => terminals.close(`${frame.id}:${id}`))
   app.on('window-all-closed', async () => {
     if (shuttingDown) return
     shuttingDown = true
-    await Promise.all([chats.dispose(), projects.flush().catch(console.error)])
+    terminals.dispose()
+    await Promise.all([projects.flush().catch(console.error)])
     if (worker.connected) worker.send({method:'$close'})
     await ended
     if (restart) app.relaunch()
@@ -163,4 +191,5 @@ async function start() {
 app.whenReady().then(start).catch(error => {
   console.error(error); dialog.showErrorBox('World Vscode', error.message); worker?.kill(); app.exit(1)
 })
+app.on('before-quit', () => terminals?.dispose())
 

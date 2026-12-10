@@ -188,6 +188,13 @@ export function ChatIcon({ size = 15 }) {
     h('path', { d: 'M5.4 7h7.2M5.4 9.4h4.6', stroke: 'currentColor', strokeWidth: 1.1, strokeLinecap: 'round' }))
 }
 
+/** 终端标签的图标：一个带提示符的方框，和「对话」气泡区分开。 */
+export function TerminalIcon({ size = 15 }) {
+  return h('svg', { width: size, height: size, viewBox: '0 0 18 18', fill: 'none', 'aria-hidden': true },
+    h('rect', { x: 2.2, y: 3.4, width: 13.6, height: 11.2, rx: 1.6, stroke: 'currentColor', strokeWidth: 1.2 }),
+    h('path', { d: 'M5.4 7.2l2.2 2.1-2.2 2.1M9.6 11.4h3.2', stroke: 'currentColor', strokeWidth: 1.1, strokeLinecap: 'round', strokeLinejoin: 'round' }))
+}
+
 function SidebarIcon({ size = 16 }) {
   return h('svg', { width: size, height: size, viewBox: '0 0 18 18', fill: 'none', 'aria-hidden': true },
     h('rect', { x: 2.4, y: 3.4, width: 13.2, height: 11.2, rx: 1.6, stroke: 'currentColor', strokeWidth: 1.2 }),
@@ -749,8 +756,8 @@ const SearchHits = React.memo(function SearchHits({ file, revealRef, pageRef }) 
 // Keep inactive tab headers out of unrelated focus/caret updates. Selection, dirty
 // and pin state are explicit props (design sessions also mutate outside the tab object).
 const EditorTabHeader = React.memo(function EditorTabHeader({ tab, isParent, selected, current, dirtyTab, pinned, customLabel, designSource, windowKey, activeTabRef, actions }) {
-  const chat = tab.kind === 'chat', name = baseName(tab.path)
-  const label = customLabel || (chat ? '对话' : name)
+  const chat = tab.kind === 'chat', terminal = tab.kind === 'terminal', name = baseName(tab.path)
+  const label = customLabel || (chat ? '对话' : terminal ? (tab.label || '终端') : name)
   // Painter children have synthetic paths such as srw-4/Script; only the owner identifies the file.
   const objectTitle = designSource && (nativePath(designSource).match(/[^\\/]+\.pb[ld][\\/][^\\/]+$/i)?.[0] || baseName(designSource))
   return h('div', {
@@ -766,9 +773,10 @@ const EditorTabHeader = React.memo(function EditorTabHeader({ tab, isParent, sel
     tabIndex: current ? 0 : -1,
     'data-tab-id': tab.id, 'data-parent-tab': isParent ? tab.id : undefined,
     onContextMenu: event => actions.current.openTabMenu(event, tab.id, designSource ? { designHeader: true } : undefined),
-    className: `world-vscode-tab${selected ? ' active' : ''}${current && !selected ? ' is-current' : ''}${pinned ? ' is-pinned' : ' preview'}${tab.kind === 'diff' ? ' is-diff' : ''}${chat ? ' is-chat' : ''}${dirtyTab ? ' is-dirty' : ''}${tab.stale ? ' is-stale' : ''}`,
+    className: `world-vscode-tab${selected ? ' active' : ''}${current && !selected ? ' is-current' : ''}${pinned ? ' is-pinned' : ' preview'}${tab.kind === 'diff' ? ' is-diff' : ''}${chat ? ' is-chat' : ''}${terminal ? ' is-terminal' : ''}${dirtyTab ? ' is-dirty' : ''}${tab.stale ? ' is-stale' : ''}`,
     title: objectTitle || (tab.kind === 'app' ? `${label} · 拖到内容区边缘分屏；关闭标签还原独立窗口` : chat
       ? '与当前 dsh 会话对话'
+      : terminal ? `${tab.label || '终端'} · ${tab.cwd || ''}`
       : tab.kind === 'srw-view' ? label
       : tab.kind === 'diff'
         ? `${tab.path} · ${tab.commit ? `提交 ${tab.commit.slice(0, 7)}` : tab.staged ? '已暂存' : tab.untracked ? '未跟踪' : '工作区'} Diff`
@@ -786,8 +794,8 @@ const EditorTabHeader = React.memo(function EditorTabHeader({ tab, isParent, sel
       actions.current.activateTab(tab.id)
     },
   },
-  h('span', { className: `world-vscode-tab-icon ${chat ? 'is-chat' : entryIconClass(name)}` },
-    isParent ? h(FolderIcon, { open: selected }) : chat ? h(ChatIcon) : h(FileIcon)),
+  h('span', { className: `world-vscode-tab-icon ${chat ? 'is-chat' : terminal ? 'is-terminal' : entryIconClass(name)}` },
+    isParent ? h(FolderIcon, { open: selected }) : chat ? h(ChatIcon) : terminal ? h(TerminalIcon) : h(FileIcon)),
   tab.kind === 'diff' ? h('i', { className: 'world-vscode-tab-diffmark', 'aria-hidden': true }, '±') : null,
   // 标签等宽（见 styles.css），长名字必然省略：把全名挂在 title 上，别让人猜。
   h('span', { className: 'world-vscode-tab-name', title: objectTitle || label }, tab.commit ? `${label} · ${tab.commit.slice(0, 7)}` : label),
@@ -1560,6 +1568,8 @@ export function VscodeWindow({ toolHistory, replaySearch, onRunViewer,
   fileSession, onFileSessionChange, onDirtyChange, onRootChange, onProjectOpened, retainPbBaselines = false, onBindProjectSession, onOpenInNewWindow, onFocusFolder, onDesktopRegister,
   onDragStart, onDragMove, onDragEnd, onResizeStart, onActivate, getDirectoryPicker, getShortcuts,
   sessions, SessionProvider, renderSlot, renderFactorySlot, conversationSeat, immersive = false, docking, dockedApps = EMPTY_FILES,
+  // 可选的交互式 CLI 标签：宿主提供时标题栏的「会话」按钮改为弹出 CLI 选择菜单。
+  onTerminalOpen, onTerminalClose, TerminalSurface,
 }) {
   const enabledPB = React.useSyncExternalStore(vscodeExtensions.subscribe, vscodeExtensions.getSnapshot)
   const [gutterDetails, setGutterDetails] = React.useState(null)
@@ -2774,6 +2784,7 @@ export function VscodeWindow({ toolHistory, replaySearch, onRunViewer,
     const tab = tabsRef.current.find(item => item.id === id)
     if (tab?.kind === 'app') docking?.undock(tab.appId)
     if (!await confirmClose(tab)) return
+    if (tab?.kind === 'terminal') onTerminalClose?.(tab.id)
     dropTab(id)
   }
 
@@ -2807,6 +2818,7 @@ export function VscodeWindow({ toolHistory, replaySearch, onRunViewer,
     if (!targets.length) return true
     const list = tabsRef.current
     for (const tab of list) if (targets.includes(tab.id) && tab.kind === 'app') docking?.undock(tab.appId)
+    for (const tab of list) if (targets.includes(tab.id) && tab.kind === 'terminal') onTerminalClose?.(tab.id)
     const remaining = list.filter(item => !targets.includes(item.id))
     setTabs(remaining)
     if (targets.includes(activeIdRef.current)) {
@@ -3962,6 +3974,97 @@ export function VscodeWindow({ toolHistory, replaySearch, onRunViewer,
     setTabs(current => current.map(tab => tab.kind === 'chat' ? { ...tab, sessionId: id } : tab))
   }
 
+  const [agentMenu, setAgentMenu] = React.useState(false), [agentList, setAgentList] = React.useState(null)
+  const agentMenuRef = React.useRef(null), terminalSeq = React.useRef(0)
+  React.useEffect(() => {
+    if (!agentMenu) return undefined
+    const close = event => { if (!agentMenuRef.current?.contains(event.target)) setAgentMenu(false) }
+    const key = event => {
+      if (event.key !== 'Escape') return
+      event.preventDefault(); event.stopPropagation(); setAgentMenu(false)
+    }
+    window.addEventListener('pointerdown', close, true)
+    window.addEventListener('keydown', key, true)
+    return () => {
+      window.removeEventListener('pointerdown', close, true)
+      window.removeEventListener('keydown', key, true)
+    }
+  }, [agentMenu])
+
+  /** 每个标签是一个独立 PTY：可以同时开多个 dsh / codex / claude，互不影响。 */
+  const openTerminalTab = async (agent, profile) => {
+    setAgentMenu(false)
+    if (!rootPath || !onTerminalOpen) return
+    const row = agentList?.find(item => item.id === agent)
+    const label = row?.label || agent
+    terminalSeq.current += 1
+    const seq = terminalSeq.current, same = tabsRef.current.filter(tab => tab.kind === 'terminal' && tab.agent === agent).length
+    const id = `terminal-${Date.now().toString(36)}-${seq}`
+    // dsh 的 profile 写进标签名，多开时一眼能分清 tui 和 web。
+    const name = `${label}${profile ? ` · ${profile}` : ''}${same ? ` ${same + 1}` : ''}`
+    try {
+      const started = await onTerminalOpen({ id, agent, profile, cwd: rootPath, label: name })
+      setTabs(current => [...current, { id, kind: 'terminal', path: '', pinned: true, agent, profile,
+        label: started?.label || name, cwd: started?.cwd || rootPath }])
+      setActiveId(id)
+    } catch (error) { setNotice(errorMessage(String(error?.message || error))) }
+  }
+
+  const [agentProfiles, setAgentProfiles] = React.useState('')
+  const agentMenuDialog = () => h('div', { className: 'world-vscode-chat-menu world-vscode-agent-menu', role: 'menu', 'aria-label': '打开会话' },
+    h('div', { className: 'world-vscode-chat-menu-head' }, agentProfiles ? '选择 dsh profile' : '在新标签里打开交互式会话'),
+    agentList
+      ? (agentProfiles
+        ? [
+          h('button', { key: 'back', type: 'button', role: 'menuitem', className: 'world-vscode-chat-option',
+            onClick: () => setAgentProfiles('') },
+          h('span', { className: 'world-vscode-chat-option-name' }, '← 返回'),
+          h('span', { className: 'world-vscode-chat-option-meta' }, 'dsh')),
+          ...(agentList.find(row => row.id === agentProfiles)?.profiles || []).map(profile => h('button', {
+            key: profile, type: 'button', role: 'menuitem',
+            className: 'world-vscode-chat-option', title: `dsh --profile ${profile}`,
+            onClick: () => void openTerminalTab(agentProfiles, profile),
+          },
+          h('span', { className: 'world-vscode-chat-option-name' }, profile),
+          h('span', { className: 'world-vscode-chat-option-meta' },
+            agentList.find(row => row.id === agentProfiles)?.profile === profile ? '默认' : 'profile'))),
+        ]
+        : agentList.flatMap(row => {
+          const button = h('button', {
+            key: row.id, type: 'button', role: 'menuitem', disabled: !row.available,
+            className: `world-vscode-chat-option${row.available ? '' : ' is-missing'}`,
+            title: row.hint,
+            // dsh 必须先选 profile；只有一个就直接用它，省一次点击。
+            onClick: () => {
+              if (!row.available) return
+              if (row.id !== 'dsh') { void openTerminalTab(row.id); return }
+              if (!row.profiles?.length) { setNotice(row.note || '没有可用的 dsh profile。'); return }
+              // dsh 没有 profile 跑不起来；只有一个就直接用，有多个就让用户挑。
+              if (row.profiles.length === 1) { void openTerminalTab('dsh', row.profiles[0]); return }
+              setAgentProfiles('dsh')
+            },
+          },
+          h('span', { className: 'world-vscode-chat-option-name' }, row.label),
+          h('span', { className: 'world-vscode-chat-option-meta' },
+            row.available ? (row.id === 'dsh' ? `${row.profile || '选择 profile'}${row.profiles?.length > 1 ? ' ▸' : ''}` : row.command) : '未安装'))
+          // 缺 profile 之类的提醒放在按钮下面，别把菜单项本身撑成两行。
+          return row.available && row.note
+            ? [button, h('div', { key: `${row.id}:note`, className: 'world-vscode-chat-menu-note' }, row.note)]
+            : [button]
+        }))
+      : h('div', { className: 'world-vscode-chat-menu-note' }, '正在查找可用的 CLI…'))
+
+  const toggleAgentMenu = () => {
+    const next = !agentMenu
+    setAgentMenu(next)
+    setAgentProfiles('')
+    if (!next || !onTerminalOpen) return
+    setAgentList(null)
+    window.pbDesktop?.listAgents?.().then(rows => setAgentList(rows), error => {
+      setAgentList([]); setNotice(errorMessage(String(error?.message || error)))
+    })
+  }
+
   /**
    * 打开（或切回）对话标签：优先用这个文件夹上次选中的会话，其次窗口绑定的会话，
    * 再其次这个目录最近的非空会话；都没有就留空，由标签里的「新建会话 / 历史会话」决定。
@@ -4365,11 +4468,11 @@ export function VscodeWindow({ toolHistory, replaySearch, onRunViewer,
       return shell.contains(window.document.activeElement)
     },
     getState: () => ({
-      sessionId: session?.id || '', rootPath, activePath: designOwner?.path || (['diff', 'chat', 'app', 'srw-view'].includes(active?.kind) ? '' : active?.path || ''),
+      sessionId: session?.id || '', rootPath, activePath: designOwner?.path || (['diff', 'chat', 'terminal', 'app', 'srw-view'].includes(active?.kind) ? '' : active?.path || ''),
       dirty,
       loading: Boolean(busyFile), saving,
       caret: active?.document ? { line: caretLine + 1, column: caretColumn + 1 } : null,
-      files: tabs.filter(tab => !['diff', 'chat', 'app', 'srw-view'].includes(tab.kind)).map(tab => ({ path: tab.path, dirty: isDirty(tab), pinned: tab.pinned,
+      files: tabs.filter(tab => !['diff', 'chat', 'terminal', 'app', 'srw-view'].includes(tab.kind)).map(tab => ({ path: tab.path, dirty: isDirty(tab), pinned: tab.pinned,
         active: tab.id === activeId, loading: tab.kind !== 'document' && !tab.document })),
     }),
     async openFile(command, signal) {
@@ -5222,6 +5325,7 @@ export function VscodeWindow({ toolHistory, replaySearch, onRunViewer,
     if (batchRun && !batchCollapsed && id === activeId) return 'primary'
     if (tab?.kind === 'document') return `document:${id}`
     if (tab?.kind === 'app') return `app:${id}`
+    if (tab?.kind === 'terminal') return `terminal:${id}`
     if ((splitMode && tab?.document) || codeView(tab)) return `source:${id}`
     return id === activeId ? 'primary' : `extra:${id}`
   }
@@ -5377,7 +5481,8 @@ export function VscodeWindow({ toolHistory, replaySearch, onRunViewer,
     onDoubleClick: event => { if (!phone && !event.target.closest('button')) onToggleMaximize?.() },
   },
     h('div', { className: 'world-vscode-title' }, h(VscodeGlyph, { size: 16 }),
-      h('span', null, titleTab ? `${baseName(titleTab.path)} — ${displayName}` : `Visual Studio Code — ${displayName}`)),
+      h('span', null, titleTab?.kind === 'terminal' ? `${titleTab.label || '终端'} — ${displayName}`
+        : titleTab ? `${baseName(titleTab.path)} — ${displayName}` : `Visual Studio Code — ${displayName}`)),
     h('div', { className: 'world-vscode-title-actions' },
       titleAction,
       ...[[-1,'后退','←',canGoBack], [1,'前进','→',navigation.forward]].map(([step,label,arrow,enabled]) => h('button', {
@@ -5392,7 +5497,16 @@ export function VscodeWindow({ toolHistory, replaySearch, onRunViewer,
         type: 'button', className: 'world-vscode-title-btn', title: '搜索文件 (Ctrl+P)',
         'aria-label': '搜索文件', onClick: openQuick,
       }, h(SearchIcon)),
-      !collectionMode && h('button', {
+      // 独立版：宿主提供终端能力时，这里弹出 CLI 选择菜单；否则保持原来的对话标签入口。
+      !collectionMode && onTerminalOpen ? h('div', { className: 'world-vscode-title-menu', ref: agentMenuRef },
+        h('button', {
+          type: 'button', className: `world-vscode-title-btn${agentMenu ? ' is-open' : ''}`,
+          title: rootPath ? '会话 · 打开 dsh / codex / claude 交互式终端（可多开）' : '先打开一个文件夹',
+          'aria-label': '打开会话', 'aria-haspopup': 'menu', 'aria-expanded': agentMenu,
+          disabled: !rootPath, onClick: toggleAgentMenu,
+        }, h(TerminalIcon)),
+        agentMenu ? agentMenuDialog() : null)
+      : !collectionMode && h('button', {
         type: 'button', className: 'world-vscode-title-btn',
         title: rootPath ? '对话 · 与当前文件夹的 dsh 会话聊天' : '先打开一个文件夹',
         'aria-label': '打开对话', disabled: !rootPath, onClick: openChatTab,
@@ -5659,6 +5773,10 @@ export function VscodeWindow({ toolHistory, replaySearch, onRunViewer,
         key: `extra:${tab.id}`, manager: paneMounts, id: `extra:${tab.id}`,
       }, h(VscodeChat, { active: isActive && visibleSet.has(tab.id), sessionId: tab.sessionId, boundSessionId: session?.id, rootPath, rpc,
         sessions, SessionProvider, renderSlot, conversationSeat, onSelectSession: selectChatSession, editorContext: editorContext.current }))),
+      // 终端标签常驻挂载：切走再切回不重建 PTY，也不丢已滚过的输出。
+      ...(TerminalSurface ? tabs.filter(tab => tab.kind === 'terminal').map(tab => h(TabSurface, {
+        key: `terminal:${tab.id}`, manager: paneMounts, id: `terminal:${tab.id}`,
+      }, h(TerminalSurface, { tab, visible: visibleSet.has(tab.id) && isActive && !minimized }))) : []),
       ...tabs.filter(tab => tab.kind === 'document').map(tab => h(TabSurface, {
         key: `document:${tab.id}:${tab.path}:${tab.previewRevision || 0}`, manager: paneMounts, id: `document:${tab.id}`,
       }, h(NativeErrorScope, { className: 'world-vscode-document', 'data-world-document': tab.path, visible: visibleSet.has(tab.id) && isActive && !minimized,
@@ -5671,7 +5789,7 @@ export function VscodeWindow({ toolHistory, replaySearch, onRunViewer,
       batchRun && !batchCollapsed ? batchPanel()
         : active?.openAsDesign ? h('p', { className: 'world-srw-note', role: 'status' }, '正在打开设计视图…')
         : active?.kind === 'app' || codeView(active) || (splitMode && active?.document && !active.kind) ? null
-        : active?.kind === 'document' || active?.kind === 'srw-view' ? null
+        : active?.kind === 'document' || active?.kind === 'srw-view' || active?.kind === 'terminal' ? null
         : active?.kind === 'chat'
         ? h(VscodeChat, {
           active: isActive, sessionId: active.sessionId, boundSessionId: session?.id, rootPath, rpc,
@@ -5872,17 +5990,17 @@ export function VscodeWindow({ toolHistory, replaySearch, onRunViewer,
       : null,
     // 换行开关：手机默认开（360px 不折行就得左右拖），桌面默认关；两边都露在状态栏上，
     // 和 Alt+Z 是同一个状态。Diff 是只读单栏，切换没有落点，所以不显示。
-    active?.kind === 'diff' || active?.kind === 'chat'
+    active?.kind === 'diff' || active?.kind === 'chat' || active?.kind === 'terminal'
       ? h('span', {
         className: 'world-vscode-status-diff',
-        title: active.kind === 'chat' ? '与当前 dsh 会话对话' : active.path,
-      }, active.kind === 'chat' ? '对话' : active.commit ? `Diff · 提交 ${active.commit.slice(0, 7)}`
+        title: active.kind === 'chat' ? '与当前 dsh 会话对话' : active.kind === 'terminal' ? `${active.label || '终端'} · ${active.cwd || ''}` : active.path,
+      }, active.kind === 'chat' ? '对话' : active.kind === 'terminal' ? (active.label || '终端') : active.commit ? `Diff · 提交 ${active.commit.slice(0, 7)}`
         : active.staged ? 'Diff · 已暂存' : active.untracked ? 'Diff · 未跟踪' : 'Diff · 工作区')
       : null,
     designFile(active) && active.document && h('button', { type: 'button', onClick: () => openDesign(active), title: '用设计组替换源码标签，保留未保存修改' }, '设计视图'),
     designOwner && h('button', { type: 'button', disabled: saving, onClick: () => restoreSource(designOwner) }, '返回源码'),
     designOwner && h('span', { className: 'world-vscode-status-meta' }, `${designOwner.document.encoding || 'UTF-8'} · ${designOwner.srw.readOnly ? '只读' : 'PB 设计'}`),
-    active?.kind === 'diff' || active?.kind === 'chat' || active?.kind === 'document' ||
+    active?.kind === 'diff' || active?.kind === 'chat' || active?.kind === 'terminal' || active?.kind === 'document' ||
     (active?.kind === 'srw-view' && active.view !== 'script' && active.view !== 'variables') ? null : h('button', {
       type: 'button', className: `world-vscode-status-wrap${wrap ? ' is-on' : ''}`,
       title: wrap ? '自动换行：开（点击关闭，Alt+Z）' : '自动换行：关（点击打开，Alt+Z）',
@@ -5907,10 +6025,11 @@ export function VscodeWindow({ toolHistory, replaySearch, onRunViewer,
     onPointerDown: onResizeStart(edge), onPointerMove: onDragMove, onPointerUp: onDragEnd, onPointerCancel: onDragEnd })),
   immersive && !collectionMode && rootPath ? h('button', {
     type: 'button', className: 'world-vscode-chat-fab', 'data-world-vscode-chat': true,
-    title: '对话 · 与当前文件夹的 dsh 会话聊天', 'aria-label': '打开对话',
+    title: onTerminalOpen ? '会话 · 打开 dsh / codex / claude 交互式终端' : '对话 · 与当前文件夹的 dsh 会话聊天',
+    'aria-label': onTerminalOpen ? '打开会话' : '打开对话',
     onPointerDown: event => event.stopPropagation(),
-    onClick: openChatTab,
-  }, h(ChatIcon), h('span', null, '对话')) : null,
+    onClick: onTerminalOpen ? toggleAgentMenu : openChatTab,
+  }, onTerminalOpen ? h(TerminalIcon) : h(ChatIcon), h('span', null, onTerminalOpen ? '会话' : '对话')) : null,
   picker ? pickerDialog() : null,
   picker?.directoryFlow && workspaceDirectoryDialog(),
   importLibrary && enabledPB?.ImportSourceDialog && pbProject && sameFolder(dirName(importLibrary),pbProject.root) && h(enabledPB.ImportSourceDialog, {
@@ -5941,7 +6060,8 @@ export function VscodeWindow({ toolHistory, replaySearch, onRunViewer,
     onPointerDown: event => event.stopPropagation(),
     onContextMenu: event => event.preventDefault(),
   },
-  h('div', { className: 'world-context-title', title: tabMenuTab.path }, baseName(tabMenuTab.path)),
+  h('div', { className: 'world-context-title', title: tabMenuTab.kind === 'terminal' ? tabMenuTab.cwd : tabMenuTab.path },
+    tabMenuTab.kind === 'terminal' ? (tabMenuTab.label || '终端') : baseName(tabMenuTab.path)),
   tabMenu.definition && h('button',{type:'button',role:'menuitem',autoFocus: definitionOnly, onClick:()=>{
     setTabMenu(null); void copyMemberDefinition(tabMenu.definition)
   }},'复制定义'),

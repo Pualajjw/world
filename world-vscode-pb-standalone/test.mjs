@@ -5,7 +5,6 @@ import { join } from 'node:path'
 import './imports.mjs'
 import {lastProject} from './last-project.mjs'
 const {createEditorHost} = await import('./host.mjs')
-const {createChats} = await import('./chats.mjs')
 const dir = await mkdtemp(join(tmpdir(),'world-pb-test-')), file = join(dir,'sample.srw')
 process.env.DSH_HOME = join(dir,'dsh')
 const host = await createEditorHost()
@@ -66,27 +65,3 @@ try {
 } finally { await Promise.all([first.close(),other.close()]) }
 await unlink(paths[1]); assert.equal(await lastProject(profile).restore(),undefined)
 console.log('PASS: last PBT, missing target, per-project snapshots, concurrent opens, cross-window commit/undo and restart')
-// This fixture deliberately uses a Windows batch launcher. The prompt must be data on stdin, never shell source.
-const cli = join(dir,'test cli.cmd'), js = join(dir,'fixture.cjs')
-await writeFile(cli,'@echo off\r\n"'+process.execPath+'" "%~dp0fixture.cjs" %*\r\n')
-await writeFile(js,`let input='';process.stdin.setEncoding('utf8').on('data',d=>input+=d).on('end',()=>{
-const emit=v=>console.log(JSON.stringify(v));emit({type:'session',sessionId:'session-test'});
-if(input==='hold'){setInterval(()=>{},1000);return}if(input==='fail'){emit({type:'final',reason:{kind:'error',error:{message:'fixture error'}},text:''});return}
-const text=(process.argv.includes('--session-id')?'resume:':'first:')+input;emit({type:'text',text});emit({type:'final',text})})`)
-process.env.DSH_CLI=cli
-const store=join(dir,'history'), chats=await createChats(store,()=>{}), id=await chats.create(dir)
-async function prompt(api,text) {
-  await api.send(id,text); const limit=Date.now()+15000
-  while (api.all()[0].running && Date.now()<limit) await new Promise(resolve=>setTimeout(resolve,25))
-  assert.equal(api.all()[0].running,false); return api.all()[0].messages.at(-1)
-}
-const text='中文 & | %PATH%\n"quoted"'
-assert.equal((await prompt(chats,text)).text,'first:'+text)
-const restored=await createChats(store,()=>{})
-assert.equal((await prompt(restored,'继续')).text,'resume:继续')
-assert.equal((await prompt(restored,'fail')).error,'fixture error')
-await restored.send(id,'hold'); await new Promise(resolve=>setTimeout(resolve,300)); restored.stop(id); await restored.dispose()
-assert.match(restored.all()[0].messages.at(-1).error,/停止/)
-console.log('PASS: source read/write/stale guard, project provider, PB9 catalog, UTF-8 stdin, persisted resume, CLI error and cancellation')
-
-

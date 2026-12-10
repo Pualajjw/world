@@ -254,7 +254,7 @@ Sec-WebSocket-Protocol: binary\r
 
 // baseline-host.js
 import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
-import { open, readFile as readFile2, writeFile, readdir, stat, statfs, mkdir, rm, rename } from "node:fs/promises";
+import { open, readFile as readFile2, writeFile, readdir, stat, statfs, mkdir, mkdtemp, cp, rm, rename } from "node:fs/promises";
 import { basename as basename2, dirname as dirname3, isAbsolute as isAbsolute3, join as join4, resolve as resolve2 } from "node:path";
 import { homedir } from "node:os";
 import { execFile } from "node:child_process";
@@ -1189,8 +1189,36 @@ async function loadSnapshot(dir, id) {
   if (!uuid.test(data.id) || id && data.id !== id || !Array.isArray(data.libs) || data.libs.some((l, i) => !leaf(l.name) || !l.file.startsWith(i + "/") || !leaf(l.file.slice(("" + i).length + 1)) || !/\.(pbl|pbd|exe)$/i.test(l.file))) throw Error("\u4E34\u65F6\u57FA\u7EBF\u6E05\u5355\u635F\u574F\u3002");
   return cache(path, data);
 }
-function createPbBaselines(ctx, { roots, sessionOf, home = join4(process.env.DSH_HOME || join4(homedir(), ".dsh"), "world", "pb-baselines-v1"), python = pbPythonRuntime, compiledIndex }) {
-  const entries = /* @__PURE__ */ new Map(), removals = /* @__PURE__ */ new Map(), lifetime = new AbortController();
+async function readHistory(dir) {
+  let history;
+  try {
+    history = JSON.parse(await readFile2(join4(dir, "history.json"), "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  }
+  if (!Array.isArray(history) || history.some((id) => typeof id !== "string" || !uuid.test(id))) throw Error("\u57FA\u7EBF\u63D0\u4EA4\u8BB0\u5F55\u635F\u574F\u3002");
+  return history;
+}
+async function importWindowBaseline(home, dir, p) {
+  if (await regular(join4(dir, "manifest.json"))) return;
+  const previous = Array.isArray(p.previousWindows) ? p.previousWindows.filter((id) => typeof id === "string" && /^editor-\d+$/.test(id)) : [];
+  for (const session of /* @__PURE__ */ new Set([p.sessionId, ...previous, "editor-1"])) {
+    const old = join4(home, hash(JSON.stringify([session, key(p.root)])));
+    if (!await regular(join4(old, "manifest.json"))) continue;
+    const stage = await mkdtemp(join4(home, "import-"));
+    try {
+      await cp(old, stage, { recursive: true });
+      await loadSnapshot(stage, (await readHistory(stage)).at(-1));
+      await rename(stage, dir);
+    } finally {
+      await removeTree(stage);
+    }
+    return;
+  }
+}
+function createPbBaselines(ctx, { roots, sessionOf, home = join4(process.env.DSH_HOME || join4(homedir(), ".dsh"), "world", "pb-baselines-v1"), python = pbPythonRuntime, compiledIndex, withProjectLock }) {
+  const entries = /* @__PURE__ */ new Map(), removals = /* @__PURE__ */ new Map(), pending = /* @__PURE__ */ new Set(), lifetime = new AbortController();
   const init = (dir, loadProject) => {
     let e = entries.get(dir);
     if (e) return e;
@@ -1203,12 +1231,7 @@ function createPbBaselines(ctx, { roots, sessionOf, home = join4(process.env.DSH
       const project = await loadProject(signal);
       signal.throwIfAborted();
       if (!project?.mounts) throw Error("\u672A\u627E\u5230\u767B\u8BB0\u7684\u5DE5\u7A0B\u5E93\u3002");
-      try {
-        e.history = JSON.parse(await readFile2(join4(dir, "history.json"), "utf8"));
-      } catch (err) {
-        if (err.code !== "ENOENT") throw err;
-      }
-      if (!Array.isArray(e.history) || e.history.some((id) => typeof id !== "string" || !uuid.test(id))) throw Error("\u4E34\u65F6\u57FA\u7EBF\u63D0\u4EA4\u8BB0\u5F55\u635F\u574F\u3002");
+      e.history = await readHistory(dir);
       try {
         e.head = await loadSnapshot(dir, e.history.at(-1));
       } catch (err) {
@@ -1348,10 +1371,7 @@ function createPbBaselines(ctx, { roots, sessionOf, home = join4(process.env.DSH
       if (created) await removeTree(created);
     }
   }
-  return { async call(op, p, requestSignal) {
-    await sessionOf(p, requestSignal, "WORLD_PB_BASELINE", true);
-    if (!p.root || !isAbsolute3(p.root)) throw Error("\u65E0\u6548\u7684\u5DE5\u7A0B\u8DEF\u5F84\u3002");
-    const dir = join4(home, hash(JSON.stringify([p.sessionId, key(p.root)])));
+  async function operate(op, p, requestSignal, dir, project) {
     if (op === "forget") {
       const e2 = entries.get(dir);
       e2?.ctrl.abort();
@@ -1371,7 +1391,7 @@ function createPbBaselines(ctx, { roots, sessionOf, home = join4(process.env.DSH
       ;
       return {};
     }
-    const e = op === "open" ? init(dir, (s) => roots.project(p.root, s)) : entries.get(dir);
+    const e = op === "open" || withProjectLock ? init(dir, (s) => project || roots.project(p.root, s)) : entries.get(dir);
     if (!e) throw Error("\u4E34\u65F6\u57FA\u7EBF\u672A\u6253\u5F00\u3002");
     await e.ready;
     const signal = AbortSignal.any([requestSignal || lifetime.signal, lifetime.signal, e.ctrl.signal]);
@@ -1390,9 +1410,9 @@ function createPbBaselines(ctx, { roots, sessionOf, home = join4(process.env.DSH
     }
     const head = e.head;
     const job = (async () => {
-      const project = await roots.project(p.root, signal);
-      if (!project?.mounts) throw Error("\u5DE5\u7A0B\u4E0D\u518D\u53EF\u7528\u3002");
-      const value = await query(op, p, project, head, signal);
+      const current2 = project || await roots.project(p.root, signal);
+      if (!current2?.mounts) throw Error("\u5DE5\u7A0B\u4E0D\u518D\u53EF\u7528\u3002");
+      const value = await query(op, p, current2, head, signal);
       return op === "status" ? { ...info2, ...value } : value;
     })();
     e.readers.add(job);
@@ -1401,7 +1421,42 @@ function createPbBaselines(ctx, { roots, sessionOf, home = join4(process.env.DSH
     } finally {
       e.readers.delete(job);
     }
-  }, dispose() {
+  }
+  async function projectOperation(op, p, requestSignal) {
+    if (op === "forget") return {};
+    const signal = op === "open" ? lifetime.signal : requestSignal || lifetime.signal;
+    const project = await roots.project(p.root, signal);
+    if (!project?.pbtPath) throw Error("\u672A\u627E\u5230\u767B\u8BB0\u7684\u5DE5\u7A0B\u3002");
+    const dir = join4(home, hash(key(project.pbtPath)));
+    await mkdir(home, { recursive: true });
+    return withProjectLock(dir, async () => {
+      const cached = entries.get(dir);
+      if (cached) {
+        if ((await readHistory(dir)).at(-1) !== cached.history.at(-1)) entries.delete(dir);
+      } else await importWindowBaseline(home, dir, p);
+      const value = await operate(op, p, requestSignal, dir, project);
+      const entry = entries.get(dir);
+      if (entry) {
+        entries.delete(dir);
+        entries.set(dir, entry);
+        if (entries.size > 8) entries.delete(entries.keys().next().value);
+      }
+      return value;
+    }, { signal, waitMs: 12e4 });
+  }
+  return { async call(op, p, requestSignal) {
+    await sessionOf(p, requestSignal, "WORLD_PB_BASELINE", true);
+    if (!p.root || !isAbsolute3(p.root)) throw Error("\u65E0\u6548\u7684\u5DE5\u7A0B\u8DEF\u5F84\u3002");
+    if (!withProjectLock) return operate(op, p, requestSignal, join4(home, hash(JSON.stringify([p.sessionId, key(p.root)]))));
+    const job = projectOperation(op, p, requestSignal);
+    pending.add(job);
+    try {
+      return await job;
+    } finally {
+      pending.delete(job);
+    }
+  }, async dispose() {
+    if (withProjectLock) await Promise.allSettled(pending);
     lifetime.abort();
     entries.clear();
   } };
@@ -1412,7 +1467,7 @@ import { lstat as lstat2, open as open3, realpath as realpath2, stat as stat2 } 
 import { basename as basename4, dirname as dirname5, isAbsolute as isAbsolute4, join as join6, relative as relative2, resolve as resolve4, win32 as win322 } from "node:path";
 
 // draft-libraries.js
-import { copyFile, link, lstat, mkdir as mkdir2, mkdtemp, open as open2, readdir as readdir2, realpath, rename as rename2, rm as rm2, writeFile as writeFile2 } from "node:fs/promises";
+import { copyFile, link, lstat, mkdir as mkdir2, mkdtemp as mkdtemp2, open as open2, readdir as readdir2, realpath, rename as rename2, rm as rm2, writeFile as writeFile2 } from "node:fs/promises";
 import { basename as basename3, dirname as dirname4, extname as extname2, join as join5, relative, resolve as resolve3 } from "node:path";
 
 // ../vendor/pbl-reader.js
@@ -1625,7 +1680,7 @@ async function editDraft(op, project, payload, exe, execute, signal) {
     if (!before.objects.includes(objectFile)) throw Error("\u8349\u7A3F\u5BF9\u8C61\u5DF2\u4E0D\u5B58\u5728\u3002");
     await payload.verify();
   } else if (before?.objects.some((entry) => entry.slice(0, -4).toLowerCase() === object)) throw Error("\u5E93\u5185\u5DF2\u6709\u540C\u540D\u5BF9\u8C61\uFF0C\u4E0D\u4F1A\u8986\u76D6\u3002");
-  const temp = await mkdtemp(join5(dir, ".compile-")), staged = join5(temp, "draft.pbl");
+  const temp = await mkdtemp2(join5(dir, ".compile-")), staged = join5(temp, "draft.pbl");
   try {
     let result;
     if (create) result = await execute([exe, "pbl", "create", staged, "--pb-version", String(project.pbVersion)], temp);
@@ -2808,7 +2863,7 @@ function apply(ctx) {
   const roots = createProjectRoots(ctx, { FsError, writableRoots, compiledIndex, pbdEnabled });
   serve(ctx, "world-vscode-roots", ["objects"], roots, "WORLD_VSCODE_ROOTS");
   serve(ctx, "world-vscode-roots", ["other-files"], createOtherFiles({ roots, sessionOf: editor.sessionOf }), "WORLD_PB_OTHER_FILES");
-  const baselines = createPbBaselines(ctx, { roots, sessionOf: editor.sessionOf, compiledIndex });
+  const baselines = createPbBaselines(ctx, { roots, sessionOf: editor.sessionOf, compiledIndex, withProjectLock: ctx.worldVscodeHost.withProjectBaselineLock });
   serve(ctx, "world-vscode-pb-baseline", ["open", "forget", "status", "source", "diff", "commit", "undo"], baselines, "WORLD_PB_BASELINE");
   ctx.effect(() => () => baselines.dispose(), "world-vscode-pb: temporary baselines");
   const packages = createPackageService(ctx, { roots, sessionOf: editor.sessionOf, toolDirs, writableRoots });

@@ -4,12 +4,53 @@ import {copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile} from 'node:f
 import {dirname, join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {createHash} from 'node:crypto'
-import {buildZip} from './portable-zip.mjs'
-import {indexZip} from './update-package.mjs'
+import {buildZip,planZip} from './portable-zip.mjs'
+import {releaseFiles} from './update-package.mjs'
 import {buildReleaseAssets} from './update-release.mjs'
 import {checkRelease, indexName, installUpdate, newestInstalled, patchName, planUpdate, validateIndex} from './incremental-update.mjs'
 
 const digest = data => createHash('sha256').update(data).digest('hex')
+test('ZIP plan compares contents, handles case and type changes, and rejects a mismatched index', () => {
+  const meta = {size:1,length:1,method:0,offset:42,crc:7}, same = {size:1,crc:7,sha256:digest('x')}
+  const old = new Map([['keep',meta],['edit',meta],['Old.txt',meta],['was-dir/',null],['was-file',meta]])
+  const image = new Map([['keep',same],['edit',{...same,sha256:digest('y')}],['old.txt',same],['was-dir',same],['was-file/',null]])
+  const index = {files:[...old].filter(([,v])=>v).map(([path])=>({path,...meta,sha256:same.sha256}))}
+  assert.deepEqual(planZip(old,index,image),{remove:['edit','Old.txt','was-dir/','was-file'],add:['edit','old.txt','was-dir','was-file/'],reused:1,compressed:3})
+  assert.throws(()=>planZip(old,{files:index.files.slice(1)},image),/清单/)
+  assert.throws(()=>releaseFiles(old,image),/多出/)
+  assert.throws(()=>releaseFiles(new Map([['keep',meta]]),new Map([['keep',{...same,crc:0}]])),/内容/)
+})
+
+// Integration coverage for the real 7-Zip CLI (tiny fixtures, never release/).
+test('incremental ZIP updates a private copy and falls back on a corrupt baseline', async t => {
+  const dir = await mkdtemp(join(tmpdir(),'world-zip-test-'))
+  t.after(()=>rm(dir,{recursive:true,force:true}))
+  const before = join(dir,'before'), after = join(dir,'after')
+  async function fixture(stage, changed) {
+    const image = join(stage,'world vscode')
+    await mkdir(join(image,'resources/app'),{recursive:true})
+    await mkdir(join(image,changed?'new empty':'old empty'))
+    for (const [name,data] of [['world vscode.exe','unchanged'.repeat(500)],['resources/app/package.json','{}'],
+      ['resources/app/editor.js',changed?'b':'a'],[changed?'小写.txt':'大写.txt','中文']]) await writeFile(join(image,name),data)
+    return image
+  }
+  const first = await buildZip(await fixture(before,false)), original = await readFile(first.zip)
+  const index = {format:1,version:'1.0.0',files:first.files,zipHash:digest(original)}
+  await writeFile(join(before,'update-build.json'),JSON.stringify(index))
+  const image = await fixture(after,true), messages = t.mock.method(console,'log',()=>{})
+  const result = await buildZip(image,before)
+  assert.ok(messages.mock.calls.some(c=>String(c.arguments[0]).includes('复用 2 个文件，仅压缩 2 个')))
+  assert.ok(!messages.mock.calls.some(c=>String(c.arguments[0]).includes('全量压缩')))
+  assert.deepEqual(original,await readFile(first.zip))
+  const compressed = (bytes,files) => {const f=files.find(x=>x.path==='world vscode.exe'); return bytes.subarray(f.offset,f.offset+f.length)}
+  assert.deepEqual(compressed(await readFile(result.zip),result.files),compressed(original,first.files))
+  assert.equal(result.files.find(f=>f.path==='resources/app/editor.js').sha256,digest('b'))
+  await writeFile(first.zip,'corrupt')
+  const rebuilt = await buildZip(image,before)
+  assert.deepEqual(rebuilt.files.map(f=>f.path).sort(),result.files.map(f=>f.path).sort())
+  assert.ok(messages.mock.calls.some(c=>String(c.arguments[0]).includes('全量压缩')))
+})
+
 test('publish and apply a delta across ZIP and portable images using only local release responses',async t => {
   const dir = await mkdtemp(join(tmpdir(),'world-update-test-'))
   t.after(() => rm(dir,{recursive:true,force:true}))
@@ -26,8 +67,8 @@ test('publish and apply a delta across ZIP and portable images using only local 
   const version = '1.2.0'
   await writeImage(image,version,files)
   await writeImage(old,'1.0.0',{...files,'locales/简体中文.dat':'older locale','resources/app/editor.js':'old','removed.js':'removed'})
-  const zipFile = await buildZip(image), zip = await readFile(zipFile)
-  const build = {format:1,version,files:await indexZip(zipFile,image),zipHash:digest(zip)}
+  const {zip:zipFile,files:indexed} = await buildZip(image), zip = await readFile(zipFile)
+  const build = {format:1,version,files:indexed,zipHash:digest(zip)}
   const first = await buildReleaseAssets(build,null,zipFile,out)
   assert.deepEqual(first,[join(out,indexName)])
   const previous = {version:'1.1.0',files:build.files.map(f => f.path.startsWith('resources/') ? {...f,sha256:digest('previous')} : f)}

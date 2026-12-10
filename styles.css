@@ -1543,6 +1543,19 @@ body[data-world-dsh-docked="true"] #root {
 .world-vscode-chat-option-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .world-vscode-chat-option-meta { flex: none; color: #8b8b8b; font-size: 10px; }
 .world-vscode-chat-menu-note { padding: 8px; color: #8b8b8b; font-size: 11px; }
+/* 标题栏的「会话」入口：按钮 + 下拉菜单，菜单从按钮下方展开，不铺满标题栏。 */
+.world-vscode-title-menu { position: relative; display: flex; align-items: center; }
+.world-vscode-title-btn.is-open { background: #37373d; }
+.world-vscode-agent-menu { top: 30px; left: auto; right: 0; width: 260px; max-height: 320px; }
+.world-vscode-chat-option.is-missing { opacity: .55; cursor: default; }
+.world-vscode-chat-option.is-missing:hover { background: transparent; color: #ccc; }
+.world-vscode-tab.is-terminal .world-vscode-tab-icon { color: #89d185; }
+.world-vscode-terminal { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 6px 8px; overflow: hidden; background: #1e1e1e; }
+.world-vscode-terminal-host { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.world-vscode-terminal .xterm { height: 100%; }
+.world-vscode-terminal .xterm-viewport { overflow-y: auto; }
+.world-vscode-terminal-status { flex: none; padding: 4px 2px 0; color: #8b8b8b; font-size: 11px; }
+.world-vscode-terminal-status.is-error { color: #f48771; }
 .world-vscode-chat-body { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .world-vscode-chat-body > * { flex: 1; min-width: 0; min-height: 0; }
 .world-vscode-chat-message { flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px; color: #8b8b8b; font-size: 12px; line-height: 1.6; text-align: center; }
